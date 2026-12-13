@@ -1,0 +1,892 @@
+package mois.lsp
+
+import builtin.runtime
+
+class Document {
+    public var uri: string = ""
+    public var path: string = ""
+    public var version: int = 0
+    public var opened: bool = false
+    public var facts: FileFacts = FileFacts()
+}
+
+class Server {
+    public var documents: Document[] = []
+    public var exitCode: int = 1
+    public var running: bool = true
+    public var didShutdown: bool = false
+    public var root: string = ""
+    public var watch: bool = false
+
+    public method serve(): unit {
+        let inbox = Inbox()
+        while running {
+            let body = inbox.readMessage()
+            if body == "" {
+                running = false
+                if didShutdown { exitCode = 0 } else { exitCode = 1 }
+            } else {
+                dispatch(body)
+            }
+        }
+    }
+
+    public method dispatch(body: string): unit {
+        let parser = JsonParser()
+        let message = parser.parse(body)
+        if message.kind != 5 {
+            return
+        }
+        let rpcMethod = message.find("method")
+        let id = message.find("id")
+        if rpcMethod.kind != 3 {
+            return
+        }
+        let name = rpcMethod.text
+        if name == "initialize" {
+            rememberRoot(message.find("params"))
+            rememberWatch(message.find("params"))
+            Frames.write(Protocol.respond(id, Protocol.initializeResult()))
+            return
+        }
+        if name == "initialized" {
+            loadProject()
+            if watch { registerWatch() }
+            return
+        }
+        if name == "shutdown" {
+            didShutdown = true
+            Frames.write(Protocol.respond(id, "null"))
+            return
+        }
+        if name == "exit" {
+            running = false
+            if didShutdown { exitCode = 0 } else { exitCode = 1 }
+            return
+        }
+        if didShutdown {
+            if id.kind != -1 {
+                Frames.write(Protocol.error(id, -32600, "server is shutting down"))
+            }
+            return
+        }
+        if name == "textDocument/didOpen" { didOpen(message.find("params")); return }
+        if name == "textDocument/didChange" { didChange(message.find("params")); return }
+        if name == "textDocument/didSave" { didSave(message.find("params")); return }
+        if name == "textDocument/didClose" { didClose(message.find("params")); return }
+        if name == "textDocument/hover" { hover(id, message.find("params")); return }
+        if name == "textDocument/definition" { definition(id, message.find("params")); return }
+        if name == "textDocument/references" || name == "textDocument/implementation" { references(id, message.find("params")); return }
+        if name == "textDocument/documentHighlight" { highlights(id, message.find("params")); return }
+        if name == "textDocument/completion" { completion(id, message.find("params")); return }
+        if name == "textDocument/documentSymbol" { documentSymbol(id, message.find("params")); return }
+        if name == "textDocument/signatureHelp" { signature(id, message.find("params")); return }
+        if name == "textDocument/prepareRename" { prepareRename(id, message.find("params")); return }
+        if name == "textDocument/rename" { rename(id, message.find("params")); return }
+        if name == "textDocument/semanticTokens/full" { tokens(id, message.find("params")); return }
+        if name == "textDocument/codeAction" { codeAction(id, message.find("params")); return }
+        if name == "workspace/symbol" { workspaceSymbol(id, message.find("params")); return }
+        if name == "workspace/didChangeWatchedFiles" { watched(message.find("params")); return }
+        if id.kind != -1 {
+            Frames.write(Protocol.error(id, -32601, "method not found"))
+        }
+    }
+
+    public method analyze(text: string): FileFacts {
+        let facts = FileFacts()
+        facts.reset(text)
+        let lexer = Lexer()
+        lexer.lex(facts)
+        let binder = Binder()
+        binder.bind(facts)
+        return facts
+    }
+
+    private method rememberRoot(params: JsonValue): unit {
+        var uri = params.find("rootUri").text
+        if uri == "" {
+            let folders = params.find("workspaceFolders")
+            if folders.kind == 4 && folders.children.len() > 0 {
+                uri = lspFind(folders.at(0), "uri").text
+            }
+        }
+        if uri != "" { root = uriToPath(uri) }
+    }
+
+    private method rememberWatch(params: JsonValue): unit {
+        let caps = params.find("capabilities")
+        let workspace = caps.find("workspace")
+        let files = workspace.find("didChangeWatchedFiles")
+        let dynamic = files.find("dynamicRegistration")
+        if dynamic.kind == 1 { watch = dynamic.boolValue }
+    }
+
+    private method registerWatch(): unit {
+        let params = "{\"registrations\":[{\"id\":\"mois-watch\",\"method\":\"workspace/didChangeWatchedFiles\",\"registerOptions\":{\"watchers\":[{\"globPattern\":\"**/*.moi\"}]}}]}"
+        Frames.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"client/registerCapability\",\"params\":" + params + "}")
+    }
+
+    private method loadProject(): unit {
+        if root == "" { return }
+        let list = joinPath(root, "bootstrap/compiler-modules.list")
+        if Runtime.fileExists(list) == false { return }
+        let text = Runtime.readText(list)
+        let lines = TextCodec.split(text, "\n")
+        var index = 0
+        while index < lines.len() {
+            var line = lspTrim(lines[index])
+            let bar = lspIndex(line, "|")
+            if bar >= 0 { line = lspSlice(line, 0, bar) }
+            if line != "" && lspStarts(line, "#") == false {
+                let path = joinPath(root, line)
+                if Runtime.fileExists(path) { openPath(path, pathToUri(path), 0) }
+            }
+            index = index + 1
+        }
+    }
+
+    private method didOpen(params: JsonValue): unit {
+        let doc = params.find("textDocument")
+        let uri = doc.find("uri").text
+        if uri == "" || doc.find("text").kind != 3 { return }
+        let found = find(uri)
+        var current = Document()
+        if found >= 0 {
+            current = lspDocumentAt(documents, found)
+        } else {
+            current.uri = uri
+            current.path = uriToPath(uri)
+            documents.push(current)
+        }
+        current.opened = true
+        current.version = doc.find("version").number
+        updateBuffer(current, doc.find("text").text)
+    }
+
+    private method updateBuffer(document: Document, text: string): unit {
+        let facts = analyze(text)
+        CompilerAnalysis.apply(facts, document.uri)
+        document.facts = facts
+        publish(document)
+    }
+
+    private method openPath(path: string, uri: string, version: int): unit {
+        if uri == "" { return }
+        if find(uri) >= 0 { return }
+        var text = ""
+        if path != "" && Runtime.fileExists(path) { text = Runtime.readText(path) }
+        let document = Document()
+        document.uri = uri
+        document.path = path
+        document.version = version
+        document.facts = analyze(text)
+        documents.push(document)
+        publish(document)
+    }
+
+    private method didChange(params: JsonValue): unit {
+        let doc = params.find("textDocument")
+        let found = find(doc.find("uri").text)
+        if found < 0 { return }
+        let current = lspDocumentAt(documents, found)
+        let changes = params.find("contentChanges")
+        let version = doc.find("version").number
+        if current.opened == false || version <= current.version { return }
+        let last = changes.at(changes.children.len() - 1)
+        if last.find("text").kind != 3 || last.find("range").kind != -1 { return }
+        current.version = version
+        updateBuffer(current, last.find("text").text)
+    }
+
+    private method didSave(params: JsonValue): unit {
+        let doc = params.find("textDocument")
+        let found = find(doc.find("uri").text)
+        if found < 0 { return }
+        let current = lspDocumentAt(documents, found)
+        if params.find("text").kind == 3 {
+            updateBuffer(current, params.find("text").text)
+        } else {
+            publish(current)
+        }
+    }
+
+    private method didClose(params: JsonValue): unit {
+        let uri = lspFind(params.find("textDocument"), "uri").text
+        var kept: Document[] = []
+        var index = 0
+        while index < documents.len() {
+            let document = lspDocumentAt(documents, index)
+            if document.uri != uri { kept.push(document) }
+            index = index + 1
+        }
+        documents = kept
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.keyString("uri", uri)
+        writer.key("diagnostics")
+        writer.beginArray()
+        writer.endArray()
+        writer.endObject()
+        Frames.write(Protocol.notify("textDocument/publishDiagnostics", writer.text()))
+    }
+
+    private method publish(document: Document): unit {
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.keyString("uri", document.uri)
+        writer.keyInt("version", document.version)
+        writer.key("diagnostics")
+        writer.rawValue(Protocol.diagnostics(document.facts))
+        writer.endObject()
+        Frames.write(Protocol.notify("textDocument/publishDiagnostics", writer.text()))
+    }
+
+    private method hover(id: JsonValue, params: JsonValue): unit {
+        let query = Query()
+        let document = documentOf(params)
+        if document.uri == "" {
+            Frames.write(Protocol.respond(id, "null"))
+            return
+        }
+        let pos = params.find("position")
+        let info = query.hover(document.facts, pos.find("line").number, pos.find("character").number)
+        if info.found == false {
+            Frames.write(Protocol.respond(id, "null"))
+            return
+        }
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.key("contents")
+        writer.beginObject()
+        writer.keyString("kind", "markdown")
+        writer.keyString("value", info.markdown)
+        writer.endObject()
+        writer.endObject()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method definition(id: JsonValue, params: JsonValue): unit {
+        let query = Query()
+        let document = documentOf(params)
+        if document.uri == "" {
+            Frames.write(Protocol.respond(id, "null"))
+            return
+        }
+        let pos = params.find("position")
+        let span = query.definition(document.facts, pos.find("line").number, pos.find("character").number)
+        if span.found {
+            Frames.write(Protocol.respond(id, location(document, span.start, span.end)))
+            return
+        }
+        let name = identAt(document, pos.find("line").number, pos.find("character").number)
+        let foreign = findSymbol(name, document)
+        if foreign >= 0 {
+            let owner = lspDocumentAt(documents, foreign / 100000)
+            let symbol = lspSymbolAt(owner.facts.symbols, foreign % 100000)
+            Frames.write(Protocol.respond(id, location(owner, symbol.start, symbol.start + symbol.length)))
+            return
+        }
+        Frames.write(Protocol.respond(id, "null"))
+    }
+
+    private method references(id: JsonValue, params: JsonValue): unit {
+        let query = Query()
+        let document = documentOf(params)
+        let writer = JsonWriter()
+        writer.beginArray()
+        if document.uri != "" {
+            let pos = params.find("position")
+            let hits = query.references(document.facts, pos.find("line").number, pos.find("character").number)
+            var include = true
+            let flag = lspFind(params.find("context"), "includeDeclaration")
+            if flag.kind == 1 { include = flag.boolValue }
+            var index = 0
+            while index < hits.len() {
+                let hit = lspSourceSpanAt(hits, index)
+                if include || index > 0 {
+                    writer.rawValue(location(document, hit.start, hit.end))
+                }
+                index = index + 1
+            }
+            let name = identAt(document, pos.find("line").number, pos.find("character").number)
+            if hits.len() == 0 || lspStarts(hits[0].label, "2:") == false {
+                writeForeignRefs(writer, document, name)
+            }
+        }
+        writer.endArray()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method highlights(id: JsonValue, params: JsonValue): unit {
+        let query = Query()
+        let document = documentOf(params)
+        let writer = JsonWriter()
+        writer.beginArray()
+        if document.uri != "" {
+            let pos = params.find("position")
+            let hits = query.highlights(document.facts, pos.find("line").number, pos.find("character").number)
+            var index = 0
+            while index < hits.len() {
+                writer.beginObject()
+                writer.key("range")
+                Protocol.writeRange(writer, document.facts, hits[index].start, hits[index].end)
+                writer.keyInt("kind", 1)
+                writer.endObject()
+                index = index + 1
+            }
+        }
+        writer.endArray()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method completion(id: JsonValue, params: JsonValue): unit {
+        let query = Query()
+        let document = documentOf(params)
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.keyBool("isIncomplete", false)
+        writer.key("items")
+        writer.beginArray()
+        if document.uri != "" {
+            let pos = params.find("position")
+            let line = pos.find("line").number
+            let character = pos.find("character").number
+            let items = query.complete(document.facts, line, character)
+            let prefix = query.prefixAt(document.facts, lspOffset(document.facts, line, character))
+            if isMember(document, line, character, prefix) == false {
+                addForeignItems(document, prefix, items)
+            }
+            var index = 0
+            while index < items.len() && index < 200 {
+                writeItem(writer, document, items[index])
+                index = index + 1
+            }
+        }
+        writer.endArray()
+        writer.endObject()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method documentSymbol(id: JsonValue, params: JsonValue): unit {
+        let document = documentOf(params)
+        let writer = JsonWriter()
+        writer.beginArray()
+        if document.uri != "" { writeSymbolChildren(writer, document.facts, -1) }
+        writer.endArray()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method workspaceSymbol(id: JsonValue, params: JsonValue): unit {
+        let needle = lspLower(params.find("query").text)
+        let writer = JsonWriter()
+        writer.beginArray()
+        var docIndex = 0
+        while docIndex < documents.len() {
+            let document = lspDocumentAt(documents, docIndex)
+            var index = 0
+            while index < document.facts.symbols.len() {
+                let symbol = lspSymbolAt(document.facts.symbols, index)
+                if needle == "" || lspContains(lspLower(symbol.name), needle) {
+                    writer.beginObject()
+                    writer.keyString("name", symbol.name)
+                    writer.keyInt("kind", Protocol.lspSymbolKind(symbol.kind))
+                    writer.keyString("containerName", document.facts.packageName)
+                    writer.key("location")
+                    writer.rawValue(location(document, symbol.rangeStart, symbol.rangeEnd))
+                    writer.endObject()
+                }
+                index = index + 1
+            }
+            docIndex = docIndex + 1
+        }
+        writer.endArray()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method signature(id: JsonValue, params: JsonValue): unit {
+        let query = Query()
+        let document = documentOf(params)
+        if document.uri == "" {
+            Frames.write(Protocol.respond(id, "null"))
+            return
+        }
+        let pos = params.find("position")
+        let span = query.signature(document.facts, pos.find("line").number, pos.find("character").number)
+        if span.found == false {
+            Frames.write(Protocol.respond(id, "null"))
+            return
+        }
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.key("signatures")
+        writer.beginArray()
+        writer.beginObject()
+        writer.keyString("label", span.label)
+        writer.key("parameters")
+        writeParameters(writer, span.label)
+        writer.endObject()
+        writer.endArray()
+        writer.keyInt("activeSignature", 0)
+        writer.keyInt("activeParameter", span.start)
+        writer.endObject()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method prepareRename(id: JsonValue, params: JsonValue): unit {
+        let query = Query()
+        let document = documentOf(params)
+        if document.uri == "" {
+            Frames.write(Protocol.respond(id, "null"))
+            return
+        }
+        let pos = params.find("position")
+        let span = query.renameRange(document.facts, pos.find("line").number, pos.find("character").number)
+        if span.found == false {
+            Frames.write(Protocol.respond(id, "null"))
+            return
+        }
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.key("range")
+        Protocol.writeRange(writer, document.facts, span.start, span.end)
+        writer.keyString("placeholder", span.label)
+        writer.endObject()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method codeAction(id: JsonValue, params: JsonValue): unit {
+        let document = documentOf(params)
+        let writer = JsonWriter()
+        writer.beginArray()
+        if document.uri != "" {
+            let start = lspFind(params.find("range"), "start")
+            let name = identAt(document, start.find("line").number, start.find("character").number)
+            writeImportActions(writer, document, name)
+        }
+        writer.endArray()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method writeImportActions(writer: JsonWriter, document: Document, name: string): unit {
+        if name == "" { return }
+        var preferred = true
+        var docIndex = 0
+        while docIndex < documents.len() {
+            let other = lspDocumentAt(documents, docIndex)
+            let packageName = other.facts.packageName
+            if other.uri != document.uri && packageName != "" && packageName != document.facts.packageName && imported(document, packageName) == false && hasTop(other, name) {
+                writeImportAction(writer, document, packageName, preferred)
+                preferred = false
+            }
+            docIndex = docIndex + 1
+        }
+    }
+
+    private method writeImportAction(writer: JsonWriter, document: Document, packageName: string, preferred: bool): unit {
+        let query = Query()
+        writer.beginObject()
+        writer.keyString("title", "Import '" + packageName + "'")
+        writer.keyString("kind", "quickfix")
+        writer.keyBool("isPreferred", preferred)
+        writer.key("edit")
+        writer.beginObject()
+        writer.key("changes")
+        writer.beginObject()
+        writer.key(document.uri)
+        writer.beginArray()
+        writer.beginObject()
+        writer.key("range")
+        let at = query.importInsert(document.facts)
+        Protocol.writeRange(writer, document.facts, at, at)
+        writer.keyString("newText", "\nimport " + packageName + "\n")
+        writer.endObject()
+        writer.endArray()
+        writer.endObject()
+        writer.endObject()
+        writer.endObject()
+    }
+
+    private method hasTop(document: Document, name: string): bool {
+        var index = 0
+        while index < document.facts.symbols.len() {
+            let symbol = lspSymbolAt(document.facts.symbols, index)
+            if symbol.owner < 0 && symbol.name == name { return true }
+            index = index + 1
+        }
+        return false
+    }
+
+    private method rename(id: JsonValue, params: JsonValue): unit {
+        let document = documentOf(params)
+        let newName = params.find("newName").text
+        if document.uri == "" || newName == "" {
+            Frames.write(Protocol.error(id, -32602, "rename needs a document and a new name"))
+            return
+        }
+        let pos = params.find("position")
+        let name = identAt(document, pos.find("line").number, pos.find("character").number)
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.key("changes")
+        writer.beginObject()
+        var docIndex = 0
+        while docIndex < documents.len() {
+            let current = lspDocumentAt(documents, docIndex)
+            let hits = editsFor(current, document, name, pos.find("line").number, pos.find("character").number)
+            if hits.len() > 0 {
+                writer.key(current.uri)
+                writer.beginArray()
+                var hit = 0
+                while hit < hits.len() {
+                    writer.beginObject()
+                    writer.key("range")
+                    Protocol.writeRange(writer, current.facts, hits[hit].start, hits[hit].end)
+                    writer.keyString("newText", newName)
+                    writer.endObject()
+                    hit = hit + 1
+                }
+                writer.endArray()
+            }
+            docIndex = docIndex + 1
+        }
+        writer.endObject()
+        writer.endObject()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method tokens(id: JsonValue, params: JsonValue): unit {
+        let query = Query()
+        let document = documentOf(params)
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.key("data")
+        writer.beginArray()
+        if document.uri != "" {
+            let data = query.semanticData(document.facts)
+            var index = 0
+            while index < data.len() {
+                writer.intValue(data[index])
+                index = index + 1
+            }
+        }
+        writer.endArray()
+        writer.endObject()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method watched(params: JsonValue): unit {
+        let changes = params.find("changes")
+        if changes.kind != 4 { return }
+        var index = 0
+        while index < changes.children.len() {
+            let change = changes.at(index)
+            let uri = change.find("uri").text
+            let kind = change.find("type").number
+            let path = uriToPath(uri)
+            let existing = find(uri)
+            if existing >= 0 && documents[existing].opened {
+                index = index + 1
+                continue
+            }
+            if kind == 3 {
+                var kept: Document[] = []
+                var doc = 0
+                while doc < documents.len() {
+                    if documents[doc].uri != uri { kept.push(documents[doc]) }
+                    doc = doc + 1
+                }
+                documents = kept
+            } else if lspEnds(path, ".moi") {
+                let found = find(uri)
+                if found >= 0 {
+                    documents[found].facts = analyze(Runtime.readText(path))
+                    publish(documents[found])
+                } else {
+                    openPath(path, uri, 1)
+                }
+            }
+            index = index + 1
+        }
+    }
+
+    private method writeSymbolChildren(writer: JsonWriter, facts: FileFacts, owner: int): unit {
+        var index = 0
+        while index < facts.symbols.len() {
+            let symbol = lspSymbolAt(facts.symbols, index)
+            if symbol.owner == owner {
+                writer.beginObject()
+                writer.keyString("name", symbol.name)
+                writer.keyInt("kind", Protocol.lspSymbolKind(symbol.kind))
+                writer.key("range")
+                Protocol.writeRange(writer, facts, symbol.rangeStart, symbol.rangeEnd)
+                writer.key("selectionRange")
+                Protocol.writeRange(writer, facts, symbol.start, symbol.start + symbol.length)
+                writer.key("children")
+                writer.beginArray()
+                writeSymbolChildren(writer, facts, index)
+                writer.endArray()
+                writer.endObject()
+            }
+            index = index + 1
+        }
+    }
+
+    private method writeItem(writer: JsonWriter, document: Document, item: CompletionItem): unit {
+        let query = Query()
+        writer.beginObject()
+        writer.keyString("label", item.label)
+        writer.keyInt("kind", item.kind)
+        writer.keyString("detail", item.detail)
+        writer.keyString("sortText", sortKey(item))
+        if item.importPath != "" {
+            writer.key("additionalTextEdits")
+            writer.beginArray()
+            writer.beginObject()
+            writer.key("range")
+            let at = query.importInsert(document.facts)
+            Protocol.writeRange(writer, document.facts, at, at)
+            writer.keyString("newText", "\nimport " + item.importPath + "\n")
+            writer.endObject()
+            writer.endArray()
+        }
+        writer.endObject()
+    }
+
+    private method writeParameters(writer: JsonWriter, label: string): unit {
+        writer.beginArray()
+        let open = lspIndex(label, "(")
+        let close = lspLastIndex(label, ")")
+        if open >= 0 && close > open + 1 {
+            let inside = lspSlice(label, open + 1, close)
+            let parts = TextCodec.split(inside, ",")
+            var index = 0
+            while index < parts.len() {
+                let part = lspTrim(parts[index])
+                if part != "" {
+                    writer.beginObject()
+                    writer.keyString("label", part)
+                    writer.endObject()
+                }
+                index = index + 1
+            }
+        }
+        writer.endArray()
+    }
+
+    private method writeForeignRefs(writer: JsonWriter, origin: Document, name: string): unit {
+        if name == "" { return }
+        var docIndex = 0
+        while docIndex < documents.len() {
+            let document = lspDocumentAt(documents, docIndex)
+            if document.uri != origin.uri {
+                var index = 0
+                while index < document.facts.symbols.len() {
+                    let symbol = lspSymbolAt(document.facts.symbols, index)
+                    if symbol.owner < 0 && symbol.name == name {
+                        writer.rawValue(location(document, symbol.start, symbol.start + symbol.length))
+                    }
+                    index = index + 1
+                }
+                index = 0
+                while index < document.facts.uses.len() {
+                    let use = lspIdentUseAt(document.facts.uses, index)
+                    if use.name == name {
+                        writer.rawValue(location(document, use.start, use.start + use.length))
+                    }
+                    index = index + 1
+                }
+            }
+            docIndex = docIndex + 1
+        }
+    }
+
+    private method addForeignItems(origin: Document, prefix: string, items: CompletionItem[]): unit {
+        var docIndex = 0
+        while docIndex < documents.len() && items.len() < 200 {
+            let document = lspDocumentAt(documents, docIndex)
+            if document.uri != origin.uri {
+                var index = 0
+                while index < document.facts.symbols.len() && items.len() < 200 {
+                    let symbol = lspSymbolAt(document.facts.symbols, index)
+                    if symbol.owner < 0 && lspStarts(lspLower(symbol.name), lspLower(prefix)) {
+                        let item = CompletionItem()
+                        item.label = symbol.name
+                        item.kind = 3
+                        item.detail = document.facts.packageName
+                        item.sortGroup = 2
+                        if imported(origin, document.facts.packageName) == false && document.facts.packageName != "" && document.facts.packageName != origin.facts.packageName {
+                            item.importPath = document.facts.packageName
+                        }
+                        items.push(item)
+                    }
+                    index = index + 1
+                }
+            }
+            docIndex = docIndex + 1
+        }
+    }
+
+    private method editsFor(current: Document, origin: Document, name: string, line: int, character: int): SourceSpan[] {
+        let query = Query()
+        if current.uri == origin.uri {
+            return query.references(current.facts, line, character)
+        }
+        var hits: SourceSpan[] = []
+        if lspStarts(query.anchorAt(origin.facts, lspOffset(origin.facts, line, character)).label, "2:") { return [] }
+        var index = 0
+        while index < current.facts.symbols.len() {
+            let symbol = lspSymbolAt(current.facts.symbols, index)
+            if symbol.owner < 0 && symbol.name == name {
+                let span = SourceSpan()
+                span.start = symbol.start
+                span.end = symbol.start + symbol.length
+                hits.push(span)
+            }
+            index = index + 1
+        }
+        index = 0
+        while index < current.facts.uses.len() {
+            let use = lspIdentUseAt(current.facts.uses, index)
+            if use.name == name && use.targetKind != 2 {
+                let span = SourceSpan()
+                span.start = use.start
+                span.end = use.start + use.length
+                hits.push(span)
+            }
+            index = index + 1
+        }
+        return hits
+    }
+
+    private method findSymbol(name: string, origin: Document): int {
+        if name == "" { return -1 }
+        var found = -1
+        var docIndex = 0
+        while docIndex < documents.len() {
+            let document = lspDocumentAt(documents, docIndex)
+            var index = 0
+            while index < document.facts.symbols.len() {
+                let symbol = lspSymbolAt(document.facts.symbols, index)
+                if symbol.owner < 0 && symbol.name == name {
+                    let preferred = document.facts.packageName == origin.facts.packageName || imported(origin, document.facts.packageName)
+                    if found < 0 || preferred { found = docIndex * 100000 + index }
+                }
+                index = index + 1
+            }
+            docIndex = docIndex + 1
+        }
+        return found
+    }
+
+    private method imported(document: Document, packageName: string): bool {
+        if packageName == "" { return false }
+        var index = 0
+        while index < document.facts.imports.len() {
+            if document.facts.imports[index].path == packageName { return true }
+            index = index + 1
+        }
+        return false
+    }
+
+    private method isMember(document: Document, line: int, character: int, prefix: string): bool {
+        let offset = lspOffset(document.facts, line, character) - lspSize(prefix) - 1
+        if offset < 0 || offset >= document.facts.bytes.len() { return false }
+        return lspByte(document.facts.bytes, offset) == "."
+    }
+
+    private method identAt(document: Document, line: int, character: int): string {
+        let offset = lspOffset(document.facts, line, character)
+        var index = 0
+        while index < document.facts.tokens.len() {
+            let token = lspTokenAt(document.facts.tokens, index)
+            if token.kind == 1 && offset >= token.start && offset <= token.end() {
+                return lspTokenText(document.facts, token)
+            }
+            index = index + 1
+        }
+        return ""
+    }
+
+    private method documentOf(params: JsonValue): Document {
+        let uri = lspFind(params.find("textDocument"), "uri").text
+        let found = find(uri)
+        if found < 0 { return Document() }
+        return documents[found]
+    }
+
+    private method find(uri: string): int {
+        var index = 0
+        while index < documents.len() {
+            if documents[index].uri == uri { return index }
+            index = index + 1
+        }
+        return -1
+    }
+
+    private method location(document: Document, start: int, end: int): string {
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.keyString("uri", document.uri)
+        writer.key("range")
+        Protocol.writeRange(writer, document.facts, start, end)
+        writer.endObject()
+        return writer.text()
+    }
+
+    private method uriToPath(uri: string): string {
+        var rest = uri
+        if lspStarts(rest, "file://") { rest = lspSlice(rest, 7, lspSize(rest)) }
+        if lspStarts(rest, "localhost") { rest = lspSlice(rest, 9, lspSize(rest)) }
+        return decode(rest)
+    }
+
+    private method pathToUri(path: string): string {
+        var encoded = ""
+        var index = 0
+        while index < lspSize(path) {
+            let piece = lspSlice(path, index, index + 1)
+            if piece == " " { encoded = encoded + "%20" }
+            else if piece == "%" { encoded = encoded + "%25" }
+            else { encoded = encoded + piece }
+            index = index + 1
+        }
+        return "file://" + encoded
+    }
+
+    private method decode(text: string): string {
+        var out = ""
+        var index = 0
+        while index < lspSize(text) {
+            let piece = lspSlice(text, index, index + 1)
+            if piece == "%" && index + 2 < lspSize(text) {
+                let high = TextCodec.hexValue(lspSlice(text, index + 1, index + 2))
+                let low = TextCodec.hexValue(lspSlice(text, index + 2, index + 3))
+                if high >= 0 && low >= 0 {
+                    let decoded = TextCodec.fromCode(high * 16 + low)
+                    if decoded == "" { out = out + "?" } else { out = out + decoded }
+                    index = index + 3
+                } else {
+                    out = out + piece
+                    index = index + 1
+                }
+            } else {
+                out = out + piece
+                index = index + 1
+            }
+        }
+        return out
+    }
+
+    private method joinPath(rootPath: string, relative: string): string {
+        if lspStarts(relative, "/") { return relative }
+        if lspEnds(rootPath, "/") { return rootPath + relative }
+        return rootPath + "/" + relative
+    }
+
+    private method sortKey(item: CompletionItem): string {
+        var rank = 2
+        if item.sortGroup == 3 { rank = 0 }
+        if item.sortGroup == 2 { rank = 1 }
+        return lspInt(rank) + item.label
+    }
+}

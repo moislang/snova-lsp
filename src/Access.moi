@@ -1,0 +1,25 @@
+package mois.lsp
+
+// Accessors keep the collection as owner when binding a projected object.
+func lspSymbolAt(rows: Symbol[], index: int): Symbol { return rows[index] }
+func lspLocalAt(rows: Local[], index: int): Local { return rows[index] }
+func lspTokenAt(rows: Token[], index: int): Token { return rows[index] }
+func lspDiagnosticAt(rows: Diagnostic[], index: int): Diagnostic { return rows[index] }
+func lspIdentUseAt(rows: IdentUse[], index: int): IdentUse { return rows[index] }
+func lspScopeAt(rows: Scope[], index: int): Scope { return rows[index] }
+func lspCallSiteAt(rows: CallSite[], index: int): CallSite { return rows[index] }
+func lspDocumentAt(rows: Document[], index: int): Document { return rows[index] }
+func lspSourceSpanAt(rows: SourceSpan[], index: int): SourceSpan { return rows[index] }
+
+func lspTokenEnd(token: Token): int { return token.start + token.length }
+func lspTokenText(facts: FileFacts, token: Token): string { return facts.tokenText(token) }
+func lspError(facts: FileFacts, start: int, end: int, message: string): unit {
+    facts.error(start, end, message)
+}
+func lspAddToken(facts: FileFacts, kind: int, start: int, length: int, line: int): unit {
+    facts.addToken(kind, start, length, line)
+}
+func lspOffset(facts: FileFacts, line: int, character: int): int {
+    return facts.offsetAt(line, character)
+}
+func lspFind(value: JsonValue, key: string): JsonValue { return value.find(key) }

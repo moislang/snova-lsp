@@ -1,0 +1,84 @@
+package mois.lsp
+
+func lspSize(text: string): int {
+    let bytes = textBytes(text)
+    return bytes.len()
+}
+
+func lspPart(bytes: int[], start: int, end: int): string {
+    var result: int[] = []
+    var i = start
+    if i < 0 { return "" }
+    while i < end && i < bytes.len() {
+        result.push(bytes[i])
+        i = i + 1
+    }
+    return bytesText(result)
+}
+
+func lspSlice(text: string, start: int, end: int): string {
+    return lspPart(textBytes(text), start, end)
+}
+
+func lspSearch(text: string, value: string, last: bool): int {
+    let bytes = textBytes(text)
+    let needle = textBytes(value)
+    var matchAt = -1
+    var i = 0
+    while i + needle.len() <= bytes.len() {
+        var j = 0
+        while j < needle.len() && bytes[i + j] == needle[j] { j = j + 1 }
+        if j == needle.len() {
+            if last == false { return i }
+            matchAt = i
+        }
+        i = i + 1
+    }
+    return matchAt
+}
+
+func lspIndex(text: string, value: string): int { return lspSearch(text, value, false) }
+func lspLastIndex(text: string, value: string): int { return lspSearch(text, value, true) }
+func lspStarts(text: string, value: string): bool { return lspIndex(text, value) == 0 }
+func lspEnds(text: string, value: string): bool {
+    let at = lspLastIndex(text, value)
+    return at >= 0 && at + lspSize(value) == lspSize(text)
+}
+func lspContains(text: string, value: string): bool { return lspIndex(text, value) >= 0 }
+
+func lspLower(text: string): string {
+    var bytes = textBytes(text)
+    var i = 0
+    while i < bytes.len() {
+        if bytes[i] >= 65 && bytes[i] <= 90 { bytes[i] = bytes[i] + 32 }
+        i = i + 1
+    }
+    return bytesText(bytes)
+}
+
+func lspTrim(text: string): string {
+    let bytes = textBytes(text)
+    var start = 0
+    var end = bytes.len()
+    while start < end && bytes[start] <= 32 { start = start + 1 }
+    while end > start && bytes[end - 1] <= 32 { end = end - 1 }
+    return lspPart(bytes, start, end)
+}
+
+func lspBool(value: bool): string {
+    if value { return "true" }
+    return "false"
+}
+
+func lspInt(value: int): string {
+    if value < 0 { return "-" + lspInt(0 - value) }
+    let digit = value % 10
+    let suffix = lspSlice("0123456789", digit, digit + 1)
+    if value < 10 { return suffix }
+    return lspInt(value / 10) + suffix
+}
+
+func lspByte(bytes: int[], index: int): string {
+    if index < 0 || index >= bytes.len() { return "" }
+    return lspPart(bytes, index, index + 1)
+}

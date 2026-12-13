@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+compiler=$(CDPATH= cd -- "${MOIL_SOURCE:-$root/../moil}" && pwd)
+tool=$(command -v "${MOIL:-moil}") || { echo "Cannot find ${MOIL:-moil}" >&2; exit 1; }
+if [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
+    echo "This native server build requires macOS arm64" >&2
+    exit 1
+fi
+case "$tool" in /*) ;; *) tool="$PWD/$tool";; esac
+cd "$root"
+mkdir -p build
+stage=$(mktemp -d "$root/build/server.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/bootstrap/runtime"
+while read -r file; do
+    cp "$compiler/$file" "$stage/$file"
+done < "$compiler/bootstrap/runtime-modules.list"
+cp "$compiler/bootstrap/runtime-modules.list" "$stage/bootstrap/"
+cp runtime/Stdin.moi "$stage/bootstrap/runtime/"
+printf '\nbootstrap/runtime/Stdin.moi\n' >> "$stage/bootstrap/runtime-modules.list"
+# Stage the streaming hook in the private runtime copy. Fail if the host
+# interface has changed instead of silently producing a blocking server.
+awk '/let text = Host.readFile\(path\)/ {
+    print "        if LspInput.isStream(path) { return LspInput.readChunk() }"
+    changes++
+} {print} END {if (changes != 1) exit 1}' "$compiler/bootstrap/runtime/Host.moi" > "$stage/bootstrap/runtime/Host.moi"
+{
+    echo 'package mois.lsp'
+    while IFS='|' read -r source role third fourth; do
+        if [ "$third" = native ] || [ "$fourth" = native ]; then
+            # Link the analysis pipeline only. No compiler driver, CLI, VM
+            # executor, project commands or native backend in the server.
+            case "$source" in
+                */core/*|*/ir/*|*/analysis/result/*|*/analysis/AnalysisApi.moi|*/diagnostics/*|*/frontend/*|*/codegen/*|*/semantic/*|*/pipeline/*|*/runtime/Runtime.moi|*/vm/VmText.moi) ;;
+                *) continue ;;
+            esac
+            sed '/^package /d; /^import /d' "$compiler/$source"
+            echo
+        fi
+    done < "$compiler/bootstrap/compiler-modules.list"
+    sed '/^package /d; /^import /d' src/*.moi
+} > "$stage/server.moi"
+cd "$stage"
+"$tool" server.moi server.s native
+as -arch arm64 server.s -o server.o
+sdk=$(xcrun --show-sdk-version)
+ld -arch arm64 -platform_version macos "$sdk" "$sdk" -syslibroot "$(xcrun --show-sdk-path)" -lSystem -e _main server.o -o mois-lsp
+./mois-lsp --self-test
+mv mois-lsp "$root/build/mois-lsp"

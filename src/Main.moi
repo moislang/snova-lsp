@@ -1,0 +1,133 @@
+package mois.lsp
+
+import builtin.io.console
+import builtin.runtime
+
+func main(): int {
+    if Runtime.argumentCount() > 0 && Runtime.argument(0) == "--self-test" {
+        return selfTest()
+    }
+    let server = Server()
+    server.serve()
+    return server.exitCode
+}
+
+func analyzeText(text: string): FileFacts {
+    let server = Server()
+    return server.analyze(text)
+}
+
+func selfTest(): int {
+    var fails = 0
+    fails = fails + testCodec()
+    fails = fails + testJson()
+    fails = fails + testFraming()
+    fails = fails + testAnalysis()
+    if fails == 0 {
+        Console.printline("ok")
+    } else {
+        Console.printline("failed " + lspInt(fails))
+    }
+    return fails
+}
+
+func testCodec(): int {
+    if TextCodec.code("A") != 65 { return lspFail("code-A") }
+    if TextCodec.code(" ") != 32 { return lspFail("code-space") }
+    if TextCodec.fromCode(65) != "A" { return lspFail("from-A") }
+    if TextCodec.hexValue("a") != 10 { return lspFail("hex") }
+    return pass("codec")
+}
+
+func testJson(): int {
+    let writer = JsonWriter()
+    writer.beginObject()
+    writer.keyString("jsonrpc", "2.0")
+    writer.keyInt("id", 7)
+    writer.key("result")
+    writer.nullValue()
+    writer.endObject()
+    let encoded = writer.text()
+    if encoded != "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":null}" { return lspFail("json-write " + encoded) }
+    let parser = JsonParser()
+    let value = parser.parse("{\"method\":\"initialize\",\"id\":3,\"params\":{\"rootUri\":\"file:///tmp/a%20b\"}}")
+    if value.find("method").text != "initialize" { return lspFail("json-method") }
+    if value.find("id").number != 3 { return lspFail("json-id") }
+    if lspFind(value.find("params"), "rootUri").text != "file:///tmp/a%20b" { return lspFail("json-uri") }
+    return pass("json")
+}
+
+func testFraming(): int {
+    let inbox = Inbox()
+    if inbox.contentLength("Content-Length: 15") != 15 { return lspFail("length") }
+    if inbox.contentLength("content-length: 7") != 7 { return lspFail("length-ci") }
+    if inbox.contentLength("Content-Type: application/vscode-jsonrpc") != -1 { return lspFail("length-other") }
+    return pass("framing")
+}
+
+func testAnalysis(): int {
+    let source = "package demo\n\nstruct Point {\n    public var x: int\n    public var y: int\n\n    public method len(): int {\n        return x\n    }\n}\n\nfunc main(): int {\n    let p = Point(1, 2)\n    return p.len()\n}\n"
+    let facts = analyzeText(source)
+    if facts.packageName != "demo" { return lspFail("package") }
+    if facts.diagnostics.len() != 0 { return lspFail("diagnostics " + facts.diagnostics[0].message) }
+    let query = Query()
+    let call = lspIndex(facts.source, "p.len")
+    let def = query.definition(facts, facts.positionLine(call), facts.positionCharacter(call))
+    if def.found == false { return lspFail("def-missing") }
+    if lspPart(facts.bytes, def.start, def.end) != "p" { return lspFail("def-p " + lspPart(facts.bytes, def.start, def.end)) }
+    let member = call + 2
+    let memberDef = query.definition(facts, facts.positionLine(member), facts.positionCharacter(member))
+    if lspPart(facts.bytes, memberDef.start, memberDef.end) != "len" {
+        var dump = "def-len got '" + lspPart(facts.bytes, memberDef.start, memberDef.end) + "' found " + lspBool(memberDef.found)
+        var index = 0
+        while index < facts.symbols.len() {
+            let symbol = lspSymbolAt(facts.symbols, index)
+            dump = dump + " | " + symbol.name + "/" + lspInt(symbol.kind) + "@" + lspInt(symbol.owner)
+            index = index + 1
+        }
+        index = 0
+        while index < facts.uses.len() {
+            let use = lspIdentUseAt(facts.uses, index)
+            if use.name == "len" || use.name == "p" || use.name == "x" {
+                dump = dump + " use " + use.name + " k" + lspInt(use.useKind) + " r" + use.receiver + " t" + lspInt(use.targetKind) + ":" + lspInt(use.targetIndex)
+            }
+            index = index + 1
+        }
+        index = 0
+        while index < facts.locals.len() {
+            let local = lspLocalAt(facts.locals, index)
+            dump = dump + " local " + local.name + ":" + local.typeName
+            index = index + 1
+        }
+        return lspFail(dump)
+    }
+    let field = lspIndex(facts.source, "return x") + 7
+    let fieldDef = query.definition(facts, facts.positionLine(field), facts.positionCharacter(field))
+    if lspPart(facts.bytes, fieldDef.start, fieldDef.end) != "x" { return lspFail("def-x") }
+    let items = query.complete(facts, facts.positionLine(member), facts.positionCharacter(member))
+    if hasLabel(items, "len") == false || hasLabel(items, "x") == false { return lspFail("complete") }
+    let hover = query.hover(facts, facts.positionLine(lspIndex(facts.source, "func main")), facts.positionCharacter(lspIndex(facts.source, "func main") + 5))
+    if lspContains(hover.markdown, "func main") == false { return lspFail("hover") }
+    let broken = analyzeText("func #\n")
+    if broken.diagnostics.len() == 0 { return lspFail("lex-error") }
+    return pass("analysis")
+}
+
+func hasLabel(items: CompletionItem[], label: string): bool {
+    var index = 0
+    while index < items.len() {
+        if items[index].label == label { return true }
+        index = index + 1
+    }
+    return false
+}
+
+func pass(name: string): int {
+    Console.printline("PASS " + name)
+    return 0
+}
+
+func lspFail(name: string): int {
+    Console.printline("FAIL " + name)
+    return 1
+}

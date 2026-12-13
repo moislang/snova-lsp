@@ -1,0 +1,88 @@
+package mois.lsp
+
+import mois.compiler.analysis
+import mois.compiler.analysis.result
+
+// Join compiler and editor records by source span. The local binder also
+// retains members and incomplete constructs omitted by the frontend.
+class CompilerAnalysis {
+    public static method apply(facts: FileFacts, uri: string): unit {
+        let api = AnalysisApi()
+        let result = AnalysisResult()
+        api.analyzeAtPath(facts.bytes, uri, result)
+        facts.diagnostics = []
+        var i = 0
+        while i < result.diagnosticCodes.len() {
+            let item = Diagnostic()
+            item.start = result.diagnosticStarts[i]
+            item.end = result.diagnosticEnds[i]
+            item.code = result.diagnosticCodes[i]
+            item.severity = result.diagnosticSeverities[i]
+            item.message = result.diagnosticMessages[i]
+            facts.diagnostics.push(item)
+            i = i + 1
+        }
+        var targets: int[] = []
+        i = 0
+        while i < result.symbolStarts.len() {
+            let target = CompilerAnalysis.symbolIndex(facts, result.symbolStarts[i])
+            targets.push(target)
+            if target >= 0 {
+                let symbol = lspSymbolAt(facts.symbols, target)
+                symbol.rangeStart = result.syntax.symbolRangeStarts[i]
+                symbol.rangeEnd = result.syntax.symbolRangeEnds[i]
+                let start = result.syntax.symbolDocStarts[i]
+                if start >= 0 {
+                    symbol.doc = lspPart(facts.bytes, start, start + result.syntax.symbolDocLengths[i])
+                }
+            }
+            i = i + 1
+        }
+        CompilerAnalysis.bind(facts, result.names, targets)
+    }
+
+    private static method bind(facts: FileFacts, names: AnalysisNames, targets: int[]): unit {
+        let globals = targets.len()
+        var i = 0
+        var cursor = 0
+        while i < names.localStarts.len() {
+            let start = names.localStarts[i]
+            while cursor < facts.locals.len() && facts.locals[cursor].start < start { cursor = cursor + 1 }
+            if cursor < facts.locals.len() && facts.locals[cursor].start == start {
+                targets.push(cursor)
+                let scope = names.localScopes[i]
+                if scope >= 0 && scope < names.scopeStarts.len() {
+                    let local = lspLocalAt(facts.locals, cursor)
+                    local.scopeStart = names.scopeStarts[scope]
+                    local.scopeEnd = names.scopeEnds[scope]
+                }
+            } else { targets.push(-1) }
+            i = i + 1
+        }
+        cursor = 0
+        i = 0
+        while i < names.useStarts.len() {
+            let start = names.useStarts[i]
+            while cursor < facts.uses.len() && facts.uses[cursor].start < start { cursor = cursor + 1 }
+            if cursor >= facts.uses.len() { break }
+            let use = lspIdentUseAt(facts.uses, cursor)
+            let index = names.useTargets[i]
+            if use.start == start && use.useKind != 4 && index >= 0 && index < targets.len() && targets[index] >= 0 {
+                use.targetKind = 1
+                if index >= globals { use.targetKind = 2 }
+                use.targetIndex = targets[index]
+                use.useKind = names.useKinds[i]
+            }
+            i = i + 1
+        }
+    }
+
+    private static method symbolIndex(facts: FileFacts, start: int): int {
+        var i = 0
+        while i < facts.symbols.len() {
+            if facts.symbols[i].start == start { return i }
+            i = i + 1
+        }
+        return -1
+    }
+}

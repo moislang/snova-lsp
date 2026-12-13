@@ -1,0 +1,236 @@
+package mois.lsp
+
+// Token kinds follow the compiler analysis contract: 1 identifier, 2 integer,
+// 3 string, 4 true, 5 false, 6 package, 7 import, 8 struct, 9 func, 10 public,
+// 11 let, 12 var, 13 return, 14 if, 15 else, 16 while, then the punctuation
+// and declaration kinds documented for `moil analyze`. Comments use 100 and
+// 101. Char literals use 102. `@` uses 70.
+class Token {
+    public var kind: int = 0
+    public var start: int = 0
+    public var length: int = 0
+    public var line: int = 1
+
+    public method end(): int {
+        return start + length
+    }
+}
+
+class Diagnostic {
+    public var code: int = 0
+    public var start: int = 0
+    public var end: int = 0
+    public var message: string = ""
+    public var severity: int = 1
+}
+
+// Symbol kinds: 1 function, 2 struct, 3 field, 4 method, 5 class, 6 trait,
+// 7 enum, 8 interface, 9 enum variant. owner is -1 for a top-level name.
+class Symbol {
+    public var kind: int = 0
+    public var name: string = ""
+    public var start: int = 0
+    public var length: int = 0
+    public var rangeStart: int = 0
+    public var rangeEnd: int = 0
+    public var owner: int = -1
+    public var detail: string = ""
+    public var doc: string = ""
+    public var typeName: string = ""
+}
+
+// Local kinds: 10 immutable, 11 mutable, 12 parameter.
+class Local {
+    public var kind: int = 0
+    public var name: string = ""
+    public var start: int = 0
+    public var length: int = 0
+    public var scope: int = 0
+    public var scopeStart: int = -1
+    public var scopeEnd: int = -1
+    public var typeName: string = ""
+}
+
+class Scope {
+    public var start: int = 0
+    public var end: int = 0
+    public var parent: int = -1
+}
+
+// useKind: 1 read, 2 write, 3 call, 4 member. targetKind: 0 unresolved,
+// 1 symbol, 2 local.
+class IdentUse {
+    public var name: string = ""
+    public var start: int = 0
+    public var length: int = 0
+    public var useKind: int = 1
+    public var scope: int = 0
+    public var owner: int = -1
+    public var receiver: string = ""
+    public var targetKind: int = 0
+    public var targetIndex: int = -1
+}
+
+class CallSite {
+    public var name: string = ""
+    public var open: int = 0
+    public var close: int = 0
+    public var commas: int[] = []
+}
+
+class ImportDecl {
+    public var path: string = ""
+    public var start: int = 0
+    public var end: int = 0
+}
+
+class FileFacts {
+    public var unicodeOffsets: int[] = []
+    public var unicodeSizes: int[] = []
+    public var source: string = ""
+    public var bytes: int[] = []
+    public var tokens: Token[] = []
+    public var diagnostics: Diagnostic[] = []
+    public var symbols: Symbol[] = []
+    public var locals: Local[] = []
+    public var scopes: Scope[] = []
+    public var uses: IdentUse[] = []
+    public var calls: CallSite[] = []
+    public var imports: ImportDecl[] = []
+    public var lineStarts: int[] = []
+    public var packageName: string = ""
+    public var packageEnd: int = 0
+
+    public method reset(text: string): unit {
+        unicodeOffsets = []
+        unicodeSizes = []
+        bytes = textBytes(text)
+        var i = 0
+        while i < bytes.len() {
+            if bytes[i] >= 194 {
+                var width = 2
+                if bytes[i] >= 224 { width = 3 }
+                if bytes[i] >= 240 { width = 4 }
+                unicodeOffsets.push(i)
+                unicodeSizes.push(width)
+                i = i + width
+            } else { i = i + 1 }
+        }
+        source = text
+        tokens = []
+        diagnostics = []
+        symbols = []
+        locals = []
+        scopes = []
+        uses = []
+        calls = []
+        imports = []
+        lineStarts = []
+        packageName = ""
+        packageEnd = 0
+        lineStarts.push(0)
+    }
+
+    public method addToken(kind: int, start: int, length: int, line: int): unit {
+        let token = Token()
+        token.kind = kind
+        token.start = start
+        token.length = length
+        token.line = line
+        tokens.push(token)
+    }
+
+    public method error(start: int, end: int, message: string): unit {
+        if diagnostics.len() >= 100 { return }
+        let item = Diagnostic()
+        item.start = start
+        item.end = end
+        item.message = message
+        item.severity = 1
+        diagnostics.push(item)
+    }
+
+    public method tokenText(token: Token): string {
+        var end = token.end()
+        if token.start < 0 || token.start > bytes.len() { return "" }
+        if end > bytes.len() { end = bytes.len() }
+        if end < token.start { return "" }
+        return lspPart(bytes, token.start, end)
+    }
+
+    public method lineIndex(offset: int): int {
+        var low = 0
+        var high = lineStarts.len() - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if lineStarts[mid] <= offset {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        return low
+    }
+
+    public method positionLine(offset: int): int {
+        return lineIndex(offset)
+    }
+
+    public method positionCharacter(offset: int): int {
+        let line = lineIndex(offset)
+        return columns(lineStarts[line], offset)
+    }
+
+    // Each non-ASCII scalar is represented by [byte offset, byte length].
+    // Four-byte UTF-8 scalars occupy two UTF-16 code units.
+    private method firstSpan(start: int): int {
+        var low = 0
+        var high = unicodeOffsets.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if unicodeOffsets[mid] < start { low = mid + 1 }
+            else { high = mid }
+        }
+        return low
+    }
+
+    public method columns(start: int, end: int): int {
+        var width = end - start
+        var index = firstSpan(start)
+        while index < unicodeOffsets.len() {
+            let at = unicodeOffsets[index]
+            if at >= end { break }
+            let size = unicodeSizes[index]
+            if at + size > end { return width - (end - at) }
+            width = width - size + 1
+            if size == 4 { width = width + 1 }
+            index = index + 1
+        }
+        return width
+    }
+
+    public method offsetAt(line: int, character: int): int {
+        if line < 0 { return 0 }
+        if line >= lineStarts.len() { return bytes.len() }
+        let start = lineStarts[line]
+        if character <= 0 { return start }
+        var limit = bytes.len()
+        if line + 1 < lineStarts.len() {
+            limit = lineStarts[line + 1] - 1
+            if limit > start && TextCodec.piece(source, limit - 1) == "\r" { limit = limit - 1 }
+        }
+        var offset = start + character
+        var index = firstSpan(start)
+        while index < unicodeOffsets.len() {
+            let at = unicodeOffsets[index]
+            if at >= limit || at >= offset { break }
+            let size = unicodeSizes[index]
+            if size == 4 && offset == at + 1 { return at }
+            offset = offset + size - 1
+            if size == 4 { offset = offset - 1 }
+            index = index + 1
+        }
+        if offset > limit { return limit }
+        return offset
+    }
+}

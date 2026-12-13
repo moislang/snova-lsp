@@ -1,0 +1,389 @@
+package mois.lsp
+
+// One JSON value. kind 0 null, 1 bool, 2 number, 3 string, 4 array, 5 object,
+// -1 missing. Object keys are parallel to children.
+class JsonValue {
+    public var kind: int = -1
+    public var boolValue: bool = false
+    public var number: int = 0
+    public var text: string = ""
+    public var raw: string = ""
+    public var keys: string[] = []
+    public var children: JsonValue[] = []
+
+    public method find(key: string): JsonValue {
+        if kind != 5 { return JsonValue() }
+        var index = 0
+        while index < keys.len() {
+            if keys[index] == key {
+                return children[index]
+            }
+            index = index + 1
+        }
+        return JsonValue()
+    }
+
+    public method at(index: int): JsonValue {
+        if kind != 4 || index < 0 || index >= children.len() {
+            return JsonValue()
+        }
+        return children[index]
+    }
+}
+
+class JsonWriter {
+    public var out: string = ""
+    public var containers: int[] = []
+    public var pendingComma: int[] = []
+
+    public method text(): string {
+        return out
+    }
+
+    public method beginObject(): unit {
+        beforeValue()
+        out = out + "{"
+        containers.push(0)
+        pendingComma.push(0)
+    }
+
+    public method endObject(): unit {
+        out = out + "}"
+        containers.pop()
+        pendingComma.pop()
+        afterValue()
+    }
+
+    public method beginArray(): unit {
+        beforeValue()
+        out = out + "["
+        containers.push(1)
+        pendingComma.push(0)
+    }
+
+    public method endArray(): unit {
+        out = out + "]"
+        containers.pop()
+        pendingComma.pop()
+        afterValue()
+    }
+
+    public method key(name: string): unit {
+        let top = containers.len() - 1
+        if pendingComma[top] == 1 { out = out + "," }
+        pendingComma[top] = 0
+        out = out + quote(name) + ":"
+    }
+
+    public method stringValue(value: string): unit {
+        beforeValue()
+        out = out + quote(value)
+        afterValue()
+    }
+
+    public method intValue(value: int): unit {
+        beforeValue()
+        out = out + lspInt(value)
+        afterValue()
+    }
+
+    public method boolValue(value: bool): unit {
+        beforeValue()
+        if value { out = out + "true" } else { out = out + "false" }
+        afterValue()
+    }
+
+    public method nullValue(): unit {
+        beforeValue()
+        out = out + "null"
+        afterValue()
+    }
+
+    public method rawValue(value: string): unit {
+        beforeValue()
+        out = out + value
+        afterValue()
+    }
+
+    public method keyString(name: string, value: string): unit {
+        key(name)
+        stringValue(value)
+    }
+
+    public method keyInt(name: string, value: int): unit {
+        key(name)
+        intValue(value)
+    }
+
+    public method keyBool(name: string, value: bool): unit {
+        key(name)
+        boolValue(value)
+    }
+
+    public method quote(value: string): string {
+        var encoded = "\""
+        var index = 0
+        let bytes = textBytes(value)
+        while index < bytes.len() {
+            let piece = lspPart(bytes, index, index + 1)
+            if piece == "\\" || piece == "\"" {
+                encoded = encoded + "\\" + piece
+            } else if piece == "\n" {
+                encoded = encoded + "\\n"
+            } else if piece == "\r" {
+                encoded = encoded + "\\r"
+            } else if piece == "\t" {
+                encoded = encoded + "\\t"
+            } else {
+                let code = bytes[index]
+                if code >= 0 && code < 32 {
+                    encoded = encoded + "\\u00" + JsonWriter.hexByte(code)
+                } else {
+                    encoded = encoded + piece
+                }
+            }
+            index = index + 1
+        }
+        return encoded + "\""
+    }
+
+    public static method hexByte(code: int): string {
+        let digits = "0123456789abcdef"
+        let high = code / 16
+        let low = code % 16
+        return lspSlice(digits, high, high + 1) + lspSlice(digits, low, low + 1)
+    }
+
+    private method beforeValue(): unit {
+        if containers.len() == 0 { return }
+        let top = containers.len() - 1
+        if containers[top] != 1 { return }
+        if pendingComma[top] == 1 { out = out + "," }
+        pendingComma[top] = 1
+    }
+
+    private method afterValue(): unit {
+        if containers.len() == 0 { return }
+        let top = containers.len() - 1
+        if containers[top] == 0 {
+            pendingComma[top] = 1
+        }
+    }
+}
+
+class JsonParser {
+    public var source: int[] = []
+    public var index: int = 0
+
+    public method parse(text: string): JsonValue {
+        source = textBytes(text)
+        index = 0
+        skip()
+        if index >= source.len() { return JsonValue() }
+        return readValue()
+    }
+
+    private method skip(): unit {
+        while index < source.len() {
+            let piece = lspPart(source, index, index + 1)
+            if TextCodec.isSpace(piece) {
+                index = index + 1
+            } else {
+                return
+            }
+        }
+    }
+
+    private method readValue(): JsonValue {
+        skip()
+        if index >= source.len() { return JsonValue() }
+        let piece = lspPart(source, index, index + 1)
+        if piece == "{" { return readObject() }
+        if piece == "[" { return readArray() }
+        if piece == "\"" { return readString() }
+        if piece == "t" || piece == "f" { return readBool() }
+        if piece == "n" { return readNull() }
+        return readNumber()
+    }
+
+    private method readObject(): JsonValue {
+        let value = JsonValue()
+        value.kind = 5
+        index = index + 1
+        skip()
+        var reading = true
+        if index < source.len() && lspPart(source, index, index + 1) == "}" {
+            index = index + 1
+            reading = false
+        }
+        while reading && index < source.len() {
+            skip()
+            let key = readString()
+            skip()
+            if index < source.len() && lspPart(source, index, index + 1) == ":" {
+                index = index + 1
+            }
+            let child = readValue()
+            value.keys.push(key.text)
+            value.children.push(child)
+            skip()
+            if index >= source.len() {
+                reading = false
+            } else if lspPart(source, index, index + 1) == "," {
+                index = index + 1
+            } else {
+                reading = false
+            }
+        }
+        skip()
+        if index < source.len() && lspPart(source, index, index + 1) == "}" {
+            index = index + 1
+        }
+        return value
+    }
+
+    private method readArray(): JsonValue {
+        let value = JsonValue()
+        value.kind = 4
+        index = index + 1
+        skip()
+        var reading = true
+        if index < source.len() && lspPart(source, index, index + 1) == "]" {
+            index = index + 1
+            reading = false
+        }
+        while reading && index < source.len() {
+            value.children.push(readValue())
+            skip()
+            if index >= source.len() {
+                reading = false
+            } else if lspPart(source, index, index + 1) == "," {
+                index = index + 1
+            } else {
+                reading = false
+            }
+        }
+        skip()
+        if index < source.len() && lspPart(source, index, index + 1) == "]" {
+            index = index + 1
+        }
+        return value
+    }
+
+    private method hexQuad(): int {
+        var code = 0
+        var count = 0
+        while count < 4 {
+            if index + 1 >= source.len() { return 65533 }
+            index = index + 1
+            let digit = TextCodec.hexValue(lspPart(source, index, index + 1))
+            if digit < 0 { return 65533 }
+            code = code * 16 + digit
+            count = count + 1
+        }
+        return code
+    }
+
+    private method readUnicode(decoded: int[]): unit {
+        var code = hexQuad()
+        if code >= 55296 && code <= 56319 && index + 6 < source.len() && source[index + 1] == 92 && source[index + 2] == 117 {
+            index = index + 2
+            let low = hexQuad()
+            if low >= 56320 && low <= 57343 { code = 65536 + (code - 55296) * 1024 + low - 56320 }
+        }
+        if code >= 55296 && code <= 57343 { code = 65533 }
+        if code < 128 {
+            decoded.push(code)
+        } else {
+            if code >= 65536 {
+                decoded.push(240 + code / 262144)
+                decoded.push(128 + code / 4096 % 64)
+            } else if code >= 2048 {
+                decoded.push(224 + code / 4096)
+            }
+            if code >= 2048 { decoded.push(128 + code / 64 % 64) }
+            else { decoded.push(192 + code / 64) }
+            decoded.push(128 + code % 64)
+        }
+    }
+
+    private method readString(): JsonValue {
+        let value = JsonValue()
+        value.kind = 3
+        let start = index
+        index = index + 1
+        var decoded: int[] = []
+        while index < source.len() {
+            let byte = source[index]
+            if byte == 34 {
+                index = index + 1
+                break
+            }
+            if byte == 92 {
+                index = index + 1
+                if index >= source.len() { break }
+                let escaped = source[index]
+                if escaped == 110 { decoded.push(10) }
+                else if escaped == 114 { decoded.push(13) }
+                else if escaped == 116 { decoded.push(9) }
+                else if escaped == 98 { decoded.push(8) }
+                else if escaped == 102 { decoded.push(12) }
+                else if escaped == 117 { readUnicode(decoded) }
+                else { decoded.push(escaped) }
+            } else { decoded.push(byte) }
+            index = index + 1
+        }
+        value.text = bytesText(decoded)
+        value.raw = lspPart(source, start, index)
+        return value
+    }
+
+    private method readBool(): JsonValue {
+        let value = JsonValue()
+        value.kind = 1
+        if lspPart(source, index, index + 4) == "true" {
+            value.boolValue = true
+            value.raw = "true"
+            index = index + 4
+        } else {
+            value.boolValue = false
+            value.raw = "false"
+            index = index + 5
+        }
+        return value
+    }
+
+    private method readNull(): JsonValue {
+        let value = JsonValue()
+        value.kind = 0
+        value.raw = "null"
+        index = index + 4
+        return value
+    }
+
+    private method readNumber(): JsonValue {
+        let value = JsonValue()
+        value.kind = 2
+        let start = index
+        var sign = 1
+        if index < source.len() && lspPart(source, index, index + 1) == "-" {
+            sign = -1
+            index = index + 1
+        }
+        var number = 0
+        while index < source.len() && TextCodec.isDigit(lspPart(source, index, index + 1)) {
+            let digit = lspIndex(TextCodec.digits(), lspPart(source, index, index + 1))
+            number = number * 10 + digit
+            index = index + 1
+        }
+        if index < source.len() && lspPart(source, index, index + 1) == "." {
+            index = index + 1
+            while index < source.len() && TextCodec.isDigit(lspPart(source, index, index + 1)) {
+                index = index + 1
+            }
+        }
+        value.number = number * sign
+        value.raw = lspPart(source, start, index)
+        return value
+    }
+}

@@ -1,73 +1,62 @@
-# snova-lsp — Snovalang Language Server Protocol
+# mois-lsp
 
-IDE-agnostic Language Server Protocol (LSP) server for Snovalang based on the `snovac` compiler pipeline and Microsoft LSP 3.17 specification.
+Language server for Moislang (`.moi`). The server is written in Moislang and speaks LSP over stdin and stdout.
 
-## Features
-- **Real-Time Diagnostics (`textDocument/publishDiagnostics`)**: Compile errors, syntax errors, and type warnings with SNOVA diagnostic codes.
-- **Hover Documentation (`textDocument/hover`)**: Rich Markdown tooltips with syntax signatures and parsed `/* -- Doc:{Name} */` documentation.
-- **Auto-Completion (`textDocument/completion`)**: Keywords, primitives, prelude types, local variables, and member access.
-- **Go to Definition (`textDocument/definition`)**: Jump to declaration site across local scope, members, and project packages.
-- **Document Symbols (`textDocument/documentSymbol`)**: Hierarchical outline view of classes, structs, enums, functions, and methods.
-- **References and Implementations**: Navigate usages and method implementations across open workspace files.
-- **Semantic Highlighting**: Token highlighting, including expressions embedded in interpolated strings.
-- **Pulsar completions**: Templates for `pulsar func` and `pulsar method`, with async stream-aware signatures.
-- **Package imports**: Resolves package and qualified-symbol imports for completion and navigation.
-- **Import path completion**: `import builtin.` completes one segment at a time from the package graph (compiler builtins, project packages and `.snovalang/deps`). A segment that ends a package is a module item whose documentation lists its types; `import pkg.` also offers the package's public symbols for `import pkg.Symbol`.
-- **Context-aware auto-import**: completing a symbol from a package the file does not import adds the import, sorted into the existing import block with the block's semicolon style. When several packages declare the same name, each appears with its package, ranked by the project: its own packages first, then packages other project files already import (more when a file of the same package does), then dependencies and builtins. `Type.member` on a type whose package is not imported adds that import too. The "not imported" quick fix uses the same ranking and marks only the best package as preferred.
+## Run
 
-## Snovalang (`.snl`) migration
-
-Pure LSP logic is moving from C into `src/*.snl` under package `Snova.Lsp` (protocol models, JSON writer, Content-Length framing, URI codec, line index, completion ranking, semantic delta encoding, RPC shaping). The production stdio server and snovac analysis bridge remain in C for now (`TODO(SL-2)` markers).
-
-Builtin types: snl modules use the snovac release Builtin surface (`Array`, `Option`, `Result`, `Text`, primitive `toString` / `toLower` / string indexing) instead of parallel helper catalogs. Prefer `builtin.*` packages over bespoke utilities.
-
-Versioning: bump the root `VERSION` file and `src/Version.snl` in the **same commit** as each migrated or new feature. The C binary embeds `VERSION` via `-DLSP_VERSION` for `serverInfo.version`.
-
-Determinism: same inputs produce the same outputs — insertion-ordered JSON keys, insertion-sort ranking with zero-padded `sortText`, index-sorted semantic tokens, and no wall-clock or hash-map ordering.
-
-## Install from a terminal
-
-On macOS or Linux, install the latest server and matching compiler with:
+Run the independent server over stdin and stdout with no arguments.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/snovalang/snova-lsp/master/install.sh | sh
+./build/mois-lsp
 ```
 
-The installer downloads both source repositories, builds them, and places
-`snova-lsp` in `~/.local/bin` and the matching compiler builtin sources in
-`~/.snovalang/std/src`, the standard discovery path used by `snovac`. Add the
-binary directory to `PATH` if needed. For a checkout, `make` downloads
-`snovalang/snovac` automatically; `make install` installs the server and its
-compiler builtins.
+Use `make install` to install only the server into `~/.local/bin` or override `PREFIX` to choose another directory. The executable is self-contained. Clients can start it from any working directory. All editor settings, extension packages and syntax resources belong to the separate editor-extensions repository.
+
+## Build and test
+
+The current build targets Apple Silicon macOS. It requires the self-hosted compiler, the Moil source tree, Make and Apple command line tools. Override `MOIL` and `MOIL_SOURCE` to select the compiler and source tree.
 
 ```sh
-make test-snl
+make MOIL=moil MOIL_SOURCE=../moil
+./build/mois-lsp --self-test
 make test
-make test-all
-```
-## Windows
-
-The `install.sh` helper supports macOS and Linux. Windows users can clone
-[`snovalang/snova-lsp`](https://github.com/snovalang/snova-lsp) and build with
-the compiler source from [`snovalang/snovac`](https://github.com/snovalang/snovac).
-
-Snovalang sources use the `.snl` extension. Snovalang scripts use `.sns`. The server indexes and analyzes only those two extensions. `.snova`, `.java`, and every other extension are ignored.
-
-The project manifest is `mod.sns` (or `snova.sns`), not `mod.sno`. Document symbols keep each `selectionRange` inside its `range`, including fields and functions nested in a struct. Completion covers names in the open `.snl` or `.sns` file, members such as `Console.println`, and an auto-import edit for a symbol defined in another package. Builtins are found through `SNOVA_BUILTIN_DIR`, `~/.snovalang/std/src` (written by `make install`), or a `builtin` directory next to the `snova-lsp` executable, which is how the editor extensions ship them.
-
-## Docstring Support
-The LSP server automatically parses documentation formatted as:
-```snl
-/* -- Doc:{FuncName}
- *
- * -- Description: Documentation description text.
- *
- * -- Param{paramName}: Parameter description.
- * -- Returns: Return description.
- */
+make test-compiler
 ```
 
-## License
+The last two commands use Python 3 as a test client, starting the server with an empty PATH. The compiler test checks navigation against the schema 4 fixture.
 
-This project is licensed under the [Apache License, Version 2.0](LICENSE).
-Copyright 2026 Snovalang contributors. See [NOTICE](NOTICE).
+`scripts/build-server` links the analysis pipeline into the server in manifest order and stages a private runtime copy for streaming stdin. The compiler checkout and its CLI stay unchanged. The server has its own entry point and contains no compiler command dispatcher.
+
+The server calls `AnalysisApi.analyzeAtPath` directly on in-memory buffers. It matches compiler declarations and references by UTF-8 byte offset. The local binder supplies members, completion details and incomplete constructs. Single-file diagnostics can report unresolved project dependencies.
+
+## What the editor gets
+
+- Compiler diagnostics with numeric codes, severity, source and document version
+- Completion for keywords, locals, declarations, and members after `.`
+- An import edit when a completion comes from another open file's package
+- Hover, go to definition, references, implementations, and document highlights
+- A quick fix that inserts `import` for a name declared in another open file
+- Document symbols and workspace symbols
+- Signature help on `(` and `,`
+- Rename across open files
+- Semantic tokens
+- A file watcher registration when the client allows it
+
+Open files are the workspace. On startup the server also reads `bootstrap/compiler-modules.list` when that file is under the workspace root, which is how a Moil checkout is indexed before each file is opened.
+
+Positions and semantic token lengths use UTF-16. The client must send full document changes.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `src/Main.moi` | Process entry and the offline self-test |
+| `src/Server.moi` | LSP session, documents, and cross-file queries |
+| `src/Lexer.moi` | Tokens and lexical diagnostics |
+| `src/CompilerAnalysis.moi` | Compiler diagnostics, declarations, scopes and use targets |
+| `src/Binder.moi` | Declarations, scopes, and name uses |
+| `src/Query.moi` | Hover, completion, navigation, semantic tokens |
+| `src/Json.moi` | JSON codec |
+| `runtime/Stdin.moi` | Native chunk reader for stdio |
+| `src/Transport.moi` | `Content-Length` framing |
+| `src/Protocol.moi` | Capability and result encoding |

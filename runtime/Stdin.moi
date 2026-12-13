@@ -1,0 +1,27 @@
+package mois.runtime
+
+// Native host extension for read_bytes("/dev/stdin"). Only the server
+// links this reader. Other files keep ordinary whole-file semantics.
+class LspInput {
+    public static method isStream(path: int): bool {
+        if Text.byteCount(path) != 10 { return false }
+        let p = path + 8
+        if Primitive.loadByte(p) != 47 || Primitive.loadByte(p + 1) != 100 || Primitive.loadByte(p + 2) != 101 || Primitive.loadByte(p + 3) != 118 || Primitive.loadByte(p + 4) != 47 { return false }
+        if Primitive.loadByte(p + 5) != 115 || Primitive.loadByte(p + 6) != 116 || Primitive.loadByte(p + 7) != 100 || Primitive.loadByte(p + 8) != 105 || Primitive.loadByte(p + 9) != 110 { return false }
+        return true
+    }
+
+    public static method readChunk(): int {
+        let buffer = Heap.allocate(8192)
+        var count = System.read(0, buffer, 8192)
+        if count < 0 { count = 0 }
+        let array = Container.newArray(count)
+        var i = 0
+        while i < count {
+            Container.append(array, 1, Primitive.loadByte(buffer + i))
+            i = i + 1
+        }
+        Heap.free(buffer)
+        return Primitive.tagged(4, array)
+    }
+}

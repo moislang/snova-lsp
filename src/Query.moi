@@ -1,0 +1,582 @@
+package mois.lsp
+
+class HoverInfo {
+    public var found: bool = false
+    public var markdown: string = ""
+}
+
+class SourceSpan {
+    public var found: bool = false
+    public var start: int = 0
+    public var end: int = 0
+    public var label: string = ""
+}
+
+class CompletionItem {
+    public var label: string = ""
+    public var kind: int = 1
+    public var detail: string = ""
+    public var sortGroup: int = 1
+    public var importPath: string = ""
+}
+
+class Query {
+    public method hover(facts: FileFacts, line: int, character: int): HoverInfo {
+        let offset = facts.offsetAt(line, character)
+        var found = false
+        var markdown = ""
+        let symbol = symbolAt(facts, offset)
+        if symbol >= 0 {
+            found = true
+            markdown = symbolMarkdown(facts, facts.symbols[symbol])
+        } else {
+            let local = localAt(facts, offset)
+            if local >= 0 {
+                found = true
+                markdown = localMarkdown(facts.locals[local])
+            } else {
+                let use = useAt(facts, offset)
+                if use >= 0 {
+                    let item = lspIdentUseAt(facts.uses, use)
+                    found = true
+                    if item.targetKind == 1 {
+                        markdown = symbolMarkdown(facts, facts.symbols[item.targetIndex])
+                    } else if item.targetKind == 2 {
+                        markdown = localMarkdown(facts.locals[item.targetIndex])
+                    } else {
+                        markdown = "```mois\n" + item.name + "\n```"
+                    }
+                }
+            }
+        }
+        let info = HoverInfo()
+        info.found = found
+        info.markdown = markdown
+        return info
+    }
+
+    public method definition(facts: FileFacts, line: int, character: int): SourceSpan {
+        let offset = facts.offsetAt(line, character)
+        var found = false
+        var start = 0
+        var end = 0
+        let use = useAt(facts, offset)
+        if use >= 0 {
+            let item = lspIdentUseAt(facts.uses, use)
+            if item.targetKind == 1 {
+                let symbol = lspSymbolAt(facts.symbols, item.targetIndex)
+                found = true
+                start = symbol.start
+                end = symbol.start + symbol.length
+            } else if item.targetKind == 2 {
+                let local = lspLocalAt(facts.locals, item.targetIndex)
+                found = true
+                start = local.start
+                end = local.start + local.length
+            }
+        }
+        if found == false {
+            let symbol = symbolAt(facts, offset)
+            if symbol >= 0 {
+                let item = lspSymbolAt(facts.symbols, symbol)
+                found = true
+                start = item.start
+                end = item.start + item.length
+            }
+        }
+        let span = SourceSpan()
+        span.found = found
+        span.start = start
+        span.end = end
+        return span
+    }
+
+    public method references(facts: FileFacts, line: int, character: int): SourceSpan[] {
+        var hits: SourceSpan[] = []
+        let offset = facts.offsetAt(line, character)
+        let anchor = anchorAt(facts, offset)
+        if anchor.found {
+            hits.push(anchor)
+            var index = 0
+            while index < facts.uses.len() {
+                let use = lspIdentUseAt(facts.uses, index)
+                if sameTarget(facts, anchor, use) {
+                    let span = SourceSpan()
+                    span.found = true
+                    span.start = use.start
+                    span.end = use.start + use.length
+                    hits.push(span)
+                }
+                index = index + 1
+            }
+        }
+        return hits
+    }
+
+    public method highlights(facts: FileFacts, line: int, character: int): SourceSpan[] {
+        var hits = references(facts, line, character)
+        return hits
+    }
+
+    public method signature(facts: FileFacts, line: int, character: int): SourceSpan {
+        let span = SourceSpan()
+        let offset = facts.offsetAt(line, character)
+        var index = 0
+        var matched = false
+        while index < facts.calls.len() && matched == false {
+            let call = lspCallSiteAt(facts.calls, index)
+            if offset >= call.open && offset <= call.close {
+                let active = activeParameter(call, offset)
+                let symbol = findTop(facts, call.name)
+                var label = call.name
+                if symbol >= 0 { label = facts.symbols[symbol].detail }
+                if label == "" { label = call.name }
+                span.found = true
+                span.start = active
+                span.label = label
+                matched = true
+            }
+            index = index + 1
+        }
+        return span
+    }
+
+    public method complete(facts: FileFacts, line: int, character: int): CompletionItem[] {
+        var items: CompletionItem[] = []
+        let offset = facts.offsetAt(line, character)
+        if insideTrivia(facts, offset) == false {
+            let prefix = prefixAt(facts, offset)
+            let dot = memberReceiver(facts, offset, prefix)
+            if dot != "" {
+                addMembers(facts, dot, prefix, offset, items)
+            } else {
+                addKeywords(prefix, items)
+                addVisible(facts, prefix, offset, items)
+            }
+        }
+        return items
+    }
+
+    public method prefixAt(facts: FileFacts, offset: int): string {
+        var end = offset
+        if end > facts.bytes.len() { end = facts.bytes.len() }
+        var start = end
+        while start > 0 && TextCodec.isIdentCont(lspByte(facts.bytes, start - 1)) {
+            start = start - 1
+        }
+        return lspPart(facts.bytes, start, end)
+    }
+
+    public method renameRange(facts: FileFacts, line: int, character: int): SourceSpan {
+        let offset = facts.offsetAt(line, character)
+        var found = false
+        var start = 0
+        var end = 0
+        var label = ""
+        let symbol = symbolAt(facts, offset)
+        if symbol >= 0 {
+            let item = lspSymbolAt(facts.symbols, symbol)
+            found = true
+            start = item.start
+            end = item.start + item.length
+            label = item.name
+        } else {
+            let local = localAt(facts, offset)
+            if local >= 0 {
+                let item = lspLocalAt(facts.locals, local)
+                found = true
+                start = item.start
+                end = item.start + item.length
+                label = item.name
+            } else {
+                let use = useAt(facts, offset)
+                if use >= 0 {
+                    let item = lspIdentUseAt(facts.uses, use)
+                    found = true
+                    start = item.start
+                    end = item.start + item.length
+                    label = item.name
+                }
+            }
+        }
+        let span = SourceSpan()
+        span.found = found
+        span.start = start
+        span.end = end
+        span.label = label
+        return span
+    }
+
+    public method semanticData(facts: FileFacts): int[] {
+        var data: int[] = []
+        var prevLine = 0
+        var prevChar = 0
+        var index = 0
+        while index < facts.tokens.len() {
+            let token = lspTokenAt(facts.tokens, index)
+            let tokenType = semanticType(facts, token)
+            if tokenType >= 0 {
+                let line = facts.positionLine(token.start)
+                let character = facts.positionCharacter(token.start)
+                var deltaLine = line - prevLine
+                var deltaChar = character
+                if deltaLine == 0 { deltaChar = character - prevChar }
+                data.push(deltaLine)
+                data.push(deltaChar)
+                data.push(facts.columns(token.start, token.end()))
+                data.push(tokenType)
+                data.push(0)
+                prevLine = line
+                prevChar = character
+            }
+            index = index + 1
+        }
+        return data
+    }
+
+    public method importInsert(facts: FileFacts): int {
+        if facts.packageEnd > 0 { return facts.packageEnd }
+        return 0
+    }
+
+    private method symbolMarkdown(facts: FileFacts, symbol: Symbol): string {
+        var text = "```mois\n" + symbol.detail + "\n```"
+        if symbol.detail == "" { text = "```mois\n" + symbol.name + "\n```" }
+        if facts.packageName != "" { text = text + "\n\n`" + facts.packageName + "`" }
+        if symbol.doc != "" { text = text + "\n\n" + symbol.doc }
+        return text
+    }
+
+    private method localMarkdown(local: Local): string {
+        var label = "let"
+        if local.kind == 11 { label = "var" }
+        if local.kind == 12 { label = "param" }
+        var text = "```mois\n" + label + " " + local.name
+        if local.typeName != "" { text = text + ": " + local.typeName }
+        return text + "\n```"
+    }
+
+    private method symbolAt(facts: FileFacts, offset: int): int {
+        var index = 0
+        var found = -1
+        while index < facts.symbols.len() {
+            let symbol = lspSymbolAt(facts.symbols, index)
+            if offset >= symbol.start && offset <= symbol.start + symbol.length {
+                found = index
+            }
+            index = index + 1
+        }
+        return found
+    }
+
+    private method localAt(facts: FileFacts, offset: int): int {
+        var index = 0
+        while index < facts.locals.len() {
+            let local = lspLocalAt(facts.locals, index)
+            if offset >= local.start && offset <= local.start + local.length { return index }
+            index = index + 1
+        }
+        return -1
+    }
+
+    private method useAt(facts: FileFacts, offset: int): int {
+        var index = 0
+        while index < facts.uses.len() {
+            let use = lspIdentUseAt(facts.uses, index)
+            if offset >= use.start && offset < use.start + use.length { return index }
+            index = index + 1
+        }
+        return -1
+    }
+
+    public method anchorAt(facts: FileFacts, offset: int): SourceSpan {
+        var found = false
+        var start = 0
+        var end = 0
+        var label = ""
+        let use = useAt(facts, offset)
+        if use >= 0 {
+            let item = lspIdentUseAt(facts.uses, use)
+            found = true
+            if item.targetKind == 1 {
+                let symbol = lspSymbolAt(facts.symbols, item.targetIndex)
+                start = symbol.start
+                end = symbol.start + symbol.length
+                label = "1:" + lspInt(item.targetIndex)
+            } else if item.targetKind == 2 {
+                let local = lspLocalAt(facts.locals, item.targetIndex)
+                start = local.start
+                end = local.start + local.length
+                label = "2:" + lspInt(item.targetIndex)
+            } else {
+                start = item.start
+                end = item.start + item.length
+                label = "0:" + item.name
+            }
+        } else {
+            let symbol = symbolAt(facts, offset)
+            if symbol >= 0 {
+                let item = lspSymbolAt(facts.symbols, symbol)
+                found = true
+                start = item.start
+                end = item.start + item.length
+                label = "1:" + lspInt(symbol)
+            } else {
+                let local = localAt(facts, offset)
+                if local >= 0 {
+                    let item = lspLocalAt(facts.locals, local)
+                    found = true
+                    start = item.start
+                    end = item.start + item.length
+                    label = "2:" + lspInt(local)
+                }
+            }
+        }
+        let span = SourceSpan()
+        span.found = found
+        span.start = start
+        span.end = end
+        span.label = label
+        return span
+    }
+
+    private method sameTarget(facts: FileFacts, anchor: SourceSpan, use: IdentUse): bool {
+        if lspStarts(anchor.label, "1:") {
+            return use.targetKind == 1 && ("1:" + lspInt(use.targetIndex)) == anchor.label
+        }
+        if lspStarts(anchor.label, "2:") {
+            return use.targetKind == 2 && ("2:" + lspInt(use.targetIndex)) == anchor.label
+        }
+        return use.name == lspSlice(anchor.label, 2, lspSize(anchor.label))
+    }
+
+    private method activeParameter(call: CallSite, offset: int): int {
+        var active = 0
+        var index = 0
+        while index < call.commas.len() {
+            if call.commas[index] < offset { active = active + 1 }
+            index = index + 1
+        }
+        return active
+    }
+
+    private method insideTrivia(facts: FileFacts, offset: int): bool {
+        var index = 0
+        while index < facts.tokens.len() {
+            let token = lspTokenAt(facts.tokens, index)
+            if offset >= token.start && offset < token.end() {
+                if token.kind == 3 || token.kind == 100 || token.kind == 101 || token.kind == 102 {
+                    return true
+                }
+            }
+            index = index + 1
+        }
+        return false
+    }
+
+    private method memberReceiver(facts: FileFacts, offset: int, prefix: string): string {
+        var cursor = offset - lspSize(prefix) - 1
+        while cursor >= 0 && TextCodec.isSpace(lspByte(facts.bytes, cursor)) {
+            cursor = cursor - 1
+        }
+        if cursor < 0 || lspByte(facts.bytes, cursor) != "." { return "" }
+        cursor = cursor - 1
+        while cursor >= 0 && TextCodec.isSpace(lspByte(facts.bytes, cursor)) {
+            cursor = cursor - 1
+        }
+        var end = cursor + 1
+        while cursor >= 0 && TextCodec.isIdentCont(lspByte(facts.bytes, cursor)) {
+            cursor = cursor - 1
+        }
+        if end <= cursor + 1 { return "" }
+        return lspPart(facts.bytes, cursor + 1, end)
+    }
+
+    private method visible(facts: FileFacts, local: Local, offset: int): bool {
+        if local.start > offset { return false }
+        var start = local.scopeStart
+        var end = local.scopeEnd
+        if start < 0 {
+            let scope = lspScopeAt(facts.scopes, local.scope)
+            start = scope.start
+            end = scope.end
+        }
+        if offset == facts.bytes.len() && end == offset && lspByte(facts.bytes, end - 1) != "}" {
+            return true
+        }
+        return offset >= start && offset < end
+    }
+
+    private method hasItem(items: CompletionItem[], name: string): bool {
+        var index = 0
+        while index < items.len() {
+            if items[index].label == name { return true }
+            index = index + 1
+        }
+        return false
+    }
+
+    private method addMembers(facts: FileFacts, receiver: string, prefix: string, offset: int, items: CompletionItem[]): unit {
+        var owner = -1
+        var index = 0
+        while index < facts.locals.len() {
+            let local = lspLocalAt(facts.locals, index)
+            if local.name == receiver && visible(facts, local, offset) {
+                owner = findTop(facts, local.typeName)
+            }
+            index = index + 1
+        }
+        if owner < 0 { owner = findTop(facts, receiver) }
+        index = 0
+        while index < facts.symbols.len() {
+            let symbol = lspSymbolAt(facts.symbols, index)
+            if symbol.owner == owner && owner >= 0 && score(symbol.name, prefix) > 0 {
+                items.push(itemFor(symbol, score(symbol.name, prefix)))
+            }
+            index = index + 1
+        }
+    }
+
+    private method addVisible(facts: FileFacts, prefix: string, offset: int, items: CompletionItem[]): unit {
+        var index = facts.locals.len() - 1
+        while index >= 0 {
+            let local = lspLocalAt(facts.locals, index)
+            if visible(facts, local, offset) && score(local.name, prefix) > 0 && hasItem(items, local.name) == false {
+                let item = CompletionItem()
+                item.label = local.name
+                item.kind = 6
+                item.detail = local.typeName
+                item.sortGroup = score(local.name, prefix)
+                items.push(item)
+            }
+            index = index - 1
+        }
+        index = 0
+        while index < facts.symbols.len() {
+            let symbol = lspSymbolAt(facts.symbols, index)
+            if symbol.owner < 0 && score(symbol.name, prefix) > 0 && hasItem(items, symbol.name) == false {
+                items.push(itemFor(symbol, score(symbol.name, prefix)))
+            }
+            index = index + 1
+        }
+    }
+
+    private method addKeywords(prefix: string, items: CompletionItem[]): unit {
+        let words = "package import func method struct class enum trait interface public private static let var return if else while for match break continue null true false async await pulsar defer in"
+        let parts = TextCodec.split(words, " ")
+        var index = 0
+        while index < parts.len() {
+            let word = parts[index]
+            if score(word, prefix) > 0 {
+                let item = CompletionItem()
+                item.label = word
+                item.kind = 14
+                item.detail = "keyword"
+                item.sortGroup = score(word, prefix)
+                items.push(item)
+            }
+            index = index + 1
+        }
+    }
+
+    private method itemFor(symbol: Symbol, group: int): CompletionItem {
+        let item = CompletionItem()
+        item.label = symbol.name
+        item.kind = completionKind(symbol.kind)
+        item.detail = symbol.detail
+        item.sortGroup = group
+        return item
+    }
+
+    private method completionKind(kind: int): int {
+        if kind == 1 { return 3 }
+        if kind == 2 { return 22 }
+        if kind == 3 { return 5 }
+        if kind == 4 { return 2 }
+        if kind == 5 { return 7 }
+        if kind == 6 { return 8 }
+        if kind == 7 { return 13 }
+        if kind == 8 { return 8 }
+        if kind == 9 { return 20 }
+        return 1
+    }
+
+    private method score(label: string, prefix: string): int {
+        if prefix == "" { return 1 }
+        if lspStarts(lspLower(label), lspLower(prefix)) { return 3 }
+        let hay = lspLower(label)
+        let needle = lspLower(prefix)
+        var hayAt = 0
+        var needleAt = 0
+        while hayAt < lspSize(hay) && needleAt < lspSize(needle) {
+            if lspSlice(hay, hayAt, hayAt + 1) == lspSlice(needle, needleAt, needleAt + 1) {
+                needleAt = needleAt + 1
+            }
+            hayAt = hayAt + 1
+        }
+        if needleAt == lspSize(needle) { return 2 }
+        return 0
+    }
+
+    private method findTop(facts: FileFacts, name: string): int {
+        var index = 0
+        var found = -1
+        while index < facts.symbols.len() {
+            let symbol = lspSymbolAt(facts.symbols, index)
+            if symbol.owner < 0 && symbol.name == name { found = index }
+            index = index + 1
+        }
+        return found
+    }
+
+    private method semanticType(facts: FileFacts, token: Token): int {
+        if token.kind == 100 || token.kind == 101 { return 15 }
+        if token.kind == 3 || token.kind == 102 { return 16 }
+        if token.kind == 2 { return 17 }
+        if token.kind == 10 || token.kind == 61 || token.kind == 64 || token.kind == 76 || token.kind == 77 { return 14 }
+        if isKeyword(token.kind) { return 13 }
+        if token.kind != 1 { return -1 }
+        let symbol = symbolAt(facts, token.start)
+        if symbol >= 0 { return symbolToken(facts.symbols[symbol].kind) }
+        let local = localAt(facts, token.start)
+        if local >= 0 {
+            if facts.locals[local].kind == 12 { return 7 }
+            return 8
+        }
+        let use = useAt(facts, token.start)
+        if use >= 0 {
+            let item = lspIdentUseAt(facts.uses, use)
+            if item.targetKind == 1 { return symbolToken(facts.symbols[item.targetIndex].kind) }
+            if item.targetKind == 2 {
+                if facts.locals[item.targetIndex].kind == 12 { return 7 }
+                return 8
+            }
+        }
+        let piece = facts.tokenText(token)
+        if piece != "" && lspContains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", lspSlice(piece, 0, 1)) {
+            return 1
+        }
+        return 8
+    }
+
+    private method symbolToken(kind: int): int {
+        if kind == 1 { return 11 }
+        if kind == 2 { return 5 }
+        if kind == 3 { return 9 }
+        if kind == 4 { return 12 }
+        if kind == 5 { return 2 }
+        if kind == 6 { return 4 }
+        if kind == 7 { return 3 }
+        if kind == 8 { return 4 }
+        if kind == 9 { return 10 }
+        return 1
+    }
+
+    private method isKeyword(kind: int): bool {
+        if kind >= 4 && kind <= 16 { return true }
+        if kind >= 47 && kind <= 61 { return true }
+        if kind >= 64 && kind <= 69 { return true }
+        if kind == 72 || kind == 73 || kind == 74 || kind == 75 { return true }
+        return false
+    }
+}

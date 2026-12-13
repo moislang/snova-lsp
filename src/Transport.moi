@@ -1,0 +1,69 @@
+package mois.lsp
+
+// The native host returns one available chunk per read. Preserve any
+// following frames and consume the body by byte count, including newlines.
+class Inbox {
+    public var chunk: int[] = []
+    public var cursor: int = 0
+
+    private method nextByte(): int {
+        if cursor >= chunk.len() {
+            chunk = read_bytes("/dev/stdin")
+            cursor = 0
+            if chunk.len() == 0 { return -1 }
+        }
+        let byte = chunk[cursor]
+        cursor = cursor + 1
+        return byte
+    }
+
+    public method contentLength(line: string): int {
+        let lower = lspLower(line)
+        if lspStarts(lower, "content-length:") == false { return -1 }
+        let digits = textBytes(lspTrim(lspSlice(line, 15, lspSize(line))))
+        if digits.len() == 0 { return -1 }
+        var size = 0
+        var i = 0
+        while i < digits.len() {
+            if digits[i] < 48 || digits[i] > 57 { return -1 }
+            size = size * 10 + digits[i] - 48
+            if size > 16777216 { return -1 }
+            i = i + 1
+        }
+        return size
+    }
+
+    public method readMessage(): string {
+        var size = -1
+        var header: int[] = []
+        var count = 0
+        while count < 65536 {
+            let byte = nextByte()
+            if byte < 0 { return "" }
+            count = count + 1
+            if byte == 10 {
+                if header.len() == 0 { break }
+                let length = contentLength(bytesText(header))
+                if length >= 0 { size = length }
+                header = []
+            } else if byte != 13 { header.push(byte) }
+        }
+        if size < 0 || count >= 65536 { return "" }
+        var body: int[] = []
+        while body.len() < size {
+            let byte = nextByte()
+            if byte < 0 { return "" }
+            body.push(byte)
+        }
+        return bytesText(body)
+    }
+}
+
+class Frames {
+    public static method write(body: string): unit {
+        Console.print("Content-Length: ")
+        Console.print(lspSize(body))
+        Console.print("\r\n\r\n")
+        Console.print(body)
+    }
+}

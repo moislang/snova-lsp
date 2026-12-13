@@ -1,0 +1,88 @@
+package mois.lsp
+
+// Byte-oriented text helpers. Moislang strings index UTF-8 bytes. FileFacts converts LSP positions.
+class TextCodec {
+    public static method piece(text: string, index: int): string {
+        if index < 0 || index >= lspSize(text) {
+            return ""
+        }
+        return lspSlice(text, index, index + 1)
+    }
+
+    public static method split(text: string, separator: string): string[] {
+        let bytes = textBytes(text)
+        var parts: string[] = []
+        var start = 0
+        var index = 0
+        while index < bytes.len() {
+            if lspByte(bytes, index) == separator {
+                parts.push(lspPart(bytes, start, index))
+                start = index + 1
+            }
+            index = index + 1
+        }
+        parts.push(lspPart(bytes, start, index))
+        return parts
+    }
+
+    public static method ascii(): string {
+        return " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    }
+
+    public static method letters(): string {
+        return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    }
+
+    public static method digits(): string {
+        return "0123456789"
+    }
+
+    public static method code(piece: string): int {
+        if piece == "\n" { return 10 }
+        if piece == "\r" { return 13 }
+        if piece == "\t" { return 9 }
+        if lspSize(piece) != 1 { return -1 }
+        let at = lspIndex(TextCodec.ascii(), piece)
+        if at < 0 { return -1 }
+        return 32 + at
+    }
+
+    public static method fromCode(code: int): string {
+        if code == 10 { return "\n" }
+        if code == 13 { return "\r" }
+        if code == 9 { return "\t" }
+        if code < 32 || code > 126 { return "" }
+        let ascii = TextCodec.ascii()
+        return lspSlice(ascii, code - 32, code - 31)
+    }
+
+    public static method hexValue(piece: string): int {
+        let digits = "0123456789abcdef"
+        return lspIndex(digits, lspLower(piece))
+    }
+
+    public static method isLetter(piece: string): bool {
+        return lspContains(TextCodec.letters(), piece)
+    }
+
+    public static method isDigit(piece: string): bool {
+        return lspContains(TextCodec.digits(), piece)
+    }
+
+    public static method isIdentStart(piece: string): bool {
+        return TextCodec.isLetter(piece)
+    }
+
+    public static method isIdentCont(piece: string): bool {
+        if TextCodec.isLetter(piece) { return true }
+        return TextCodec.isDigit(piece)
+    }
+
+    public static method isSpace(piece: string): bool {
+        if piece == " " { return true }
+        if piece == "\t" { return true }
+        if piece == "\r" { return true }
+        if piece == "\n" { return true }
+        return false
+    }
+}

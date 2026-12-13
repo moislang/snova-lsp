@@ -1,0 +1,174 @@
+package mois.lsp
+
+class Protocol {
+    public static method version(): string {
+        return "0.1.0"
+    }
+
+    public static method writeRange(writer: JsonWriter, facts: FileFacts, start: int, end: int): unit {
+        writer.beginObject()
+        writer.key("start")
+        Protocol.writePosition(writer, facts, start)
+        writer.key("end")
+        Protocol.writePosition(writer, facts, end)
+        writer.endObject()
+    }
+
+    public static method writePosition(writer: JsonWriter, facts: FileFacts, offset: int): unit {
+        writer.beginObject()
+        writer.keyInt("line", facts.positionLine(offset))
+        writer.keyInt("character", facts.positionCharacter(offset))
+        writer.endObject()
+    }
+
+    public static method respond(id: JsonValue, result: string): string {
+        return "{\"jsonrpc\":\"2.0\",\"id\":" + Protocol.idText(id) + ",\"result\":" + result + "}"
+    }
+
+    public static method error(id: JsonValue, code: int, message: string): string {
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.keyString("jsonrpc", "2.0")
+        writer.key("id")
+        writer.rawValue(Protocol.idText(id))
+        writer.key("error")
+        writer.beginObject()
+        writer.keyInt("code", code)
+        writer.keyString("message", message)
+        writer.endObject()
+        writer.endObject()
+        return writer.text()
+    }
+
+    public static method idText(id: JsonValue): string {
+        if id.raw != "" { return id.raw }
+        if id.kind == 3 { return "\"" + id.text + "\"" }
+        if id.kind == 2 { return lspInt(id.number) }
+        return "null"
+    }
+
+    public static method notify(methodName: string, params: string): string {
+        return "{\"jsonrpc\":\"2.0\",\"method\":\"" + methodName + "\",\"params\":" + params + "}"
+    }
+
+    public static method initializeResult(): string {
+        let writer = JsonWriter()
+        writer.beginObject()
+        writer.key("capabilities")
+        writer.beginObject()
+        writer.key("textDocumentSync")
+        writer.beginObject()
+        writer.keyBool("openClose", true)
+        writer.keyInt("change", 1)
+        writer.keyBool("save", true)
+        writer.endObject()
+        writer.keyBool("hoverProvider", true)
+        writer.key("completionProvider")
+        writer.beginObject()
+        writer.key("triggerCharacters")
+        writer.beginArray()
+        writer.stringValue(".")
+        writer.stringValue(":")
+        writer.endArray()
+        writer.keyBool("resolveProvider", false)
+        writer.endObject()
+        writer.keyBool("definitionProvider", true)
+        writer.keyBool("referencesProvider", true)
+        writer.keyBool("implementationProvider", true)
+        writer.keyBool("codeActionProvider", true)
+        writer.keyBool("documentHighlightProvider", true)
+        writer.keyBool("documentSymbolProvider", true)
+        writer.keyBool("workspaceSymbolProvider", true)
+        writer.key("signatureHelpProvider")
+        writer.beginObject()
+        writer.key("triggerCharacters")
+        writer.beginArray()
+        writer.stringValue("(")
+        writer.stringValue(",")
+        writer.endArray()
+        writer.endObject()
+        writer.keyBool("renameProvider", true)
+        writer.key("semanticTokensProvider")
+        writer.beginObject()
+        writer.key("legend")
+        writer.beginObject()
+        writer.key("tokenTypes")
+        Protocol.tokenTypes(writer)
+        writer.key("tokenModifiers")
+        writer.beginArray()
+        writer.endArray()
+        writer.endObject()
+        writer.keyBool("full", true)
+        writer.endObject()
+        writer.endObject()
+        writer.keyString("positionEncoding", "utf-16")
+        writer.key("serverInfo")
+        writer.beginObject()
+        writer.keyString("name", "mois-lsp")
+        writer.keyString("version", Protocol.version())
+        writer.endObject()
+        writer.endObject()
+        return writer.text()
+    }
+
+    public static method tokenTypes(writer: JsonWriter): unit {
+        writer.beginArray()
+        writer.stringValue("namespace")
+        writer.stringValue("type")
+        writer.stringValue("class")
+        writer.stringValue("enum")
+        writer.stringValue("interface")
+        writer.stringValue("struct")
+        writer.stringValue("typeParameter")
+        writer.stringValue("parameter")
+        writer.stringValue("variable")
+        writer.stringValue("property")
+        writer.stringValue("enumMember")
+        writer.stringValue("function")
+        writer.stringValue("method")
+        writer.stringValue("keyword")
+        writer.stringValue("modifier")
+        writer.stringValue("comment")
+        writer.stringValue("string")
+        writer.stringValue("number")
+        writer.stringValue("operator")
+        writer.endArray()
+    }
+
+    public static method diagnostics(facts: FileFacts): string {
+        let writer = JsonWriter()
+        writer.beginArray()
+        var index = 0
+        while index < facts.diagnostics.len() {
+            let item = lspDiagnosticAt(facts.diagnostics, index)
+            writer.beginObject()
+            writer.key("range")
+            Protocol.writeRange(writer, facts, item.start, item.end)
+            writer.keyInt("severity", item.severity)
+            if item.code > 0 {
+                writer.keyInt("code", item.code)
+                writer.keyString("source", "moil")
+            } else {
+                writer.keyString("source", "mois-lsp")
+            }
+            writer.keyString("message", item.message)
+            writer.endObject()
+            index = index + 1
+        }
+        writer.endArray()
+        return writer.text()
+    }
+
+    public static method lspSymbolKind(kind: int): int {
+        if kind == 1 { return 12 }
+        if kind == 2 { return 23 }
+        if kind == 3 { return 8 }
+        if kind == 4 { return 6 }
+        if kind == 5 { return 5 }
+        if kind == 6 { return 11 }
+        if kind == 7 { return 10 }
+        if kind == 8 { return 11 }
+        if kind == 9 { return 22 }
+        return 13
+    }
+}

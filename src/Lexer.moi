@@ -1,0 +1,243 @@
+package mois.lsp
+
+// Lexer for the Moislang subset accepted by the self-hosted compiler and the
+// v0.3.0 toolchain. Keyword ids match the analysis schema where the two
+// compilers share a word. `trait` stays distinct from `interface`.
+class Lexer {
+    public var source: int[] = []
+    public var index: int = 0
+    public var line: int = 1
+    public var facts: FileFacts = FileFacts()
+
+    public method lex(target: FileFacts): unit {
+        facts = target
+        source = textBytes(facts.source)
+        index = 0
+        line = 1
+        while index < source.len() {
+            let piece = lspByte(source, index)
+            if piece == "\n" {
+                index = index + 1
+                line = line + 1
+                facts.lineStarts.push(index)
+            } else if piece == " " || piece == "\t" || piece == "\r" {
+                index = index + 1
+            } else if piece == "/" && lspByte(source, index + 1) == "/" {
+                lspLexLineComment()
+            } else if piece == "/" && lspByte(source, index + 1) == "*" {
+                lspLexBlockComment()
+            } else if piece == "\"" {
+                lspLexString()
+            } else if piece == "'" {
+                lexChar()
+            } else if TextCodec.isDigit(piece) {
+                lspLexNumber()
+            } else if TextCodec.isIdentStart(piece) {
+                lspLexIdent()
+            } else if piece == "@" {
+                lspAddToken(facts, 70, index, 1, line)
+                index = index + 1
+            } else {
+                lexPunct()
+            }
+        }
+    }
+
+    private method lspLexLineComment(): unit {
+        let start = index
+        let startLine = line
+        index = index + 2
+        while index < source.len() && lspByte(source, index) != "\n" {
+            index = index + 1
+        }
+        lspAddToken(facts, 100, start, index - start, startLine)
+    }
+
+    private method lspLexBlockComment(): unit {
+        let start = index
+        let startLine = line
+        index = index + 2
+        var closed = false
+        while index < source.len() {
+            let piece = lspByte(source, index)
+            if piece == "\n" {
+                index = index + 1
+                line = line + 1
+                facts.lineStarts.push(index)
+            } else if piece == "*" && lspByte(source, index + 1) == "/" {
+                index = index + 2
+                closed = true
+                break
+            } else {
+                index = index + 1
+            }
+        }
+        lspAddToken(facts, 101, start, index - start, startLine)
+        if closed == false {
+            lspError(facts, start, index, "unclosed block comment")
+        }
+    }
+
+    private method lspLexString(): unit {
+        let start = index
+        let startLine = line
+        index = index + 1
+        var closed = false
+        while index < source.len() {
+            let piece = lspByte(source, index)
+            if piece == "\n" { break }
+            if piece == "\\" {
+                index = index + 1
+                if index < source.len() { index = index + 1 }
+            } else if piece == "\"" {
+                index = index + 1
+                closed = true
+                break
+            } else {
+                index = index + 1
+            }
+        }
+        lspAddToken(facts, 3, start, index - start, startLine)
+        if closed == false {
+            lspError(facts, start, index, "unclosed string")
+        }
+    }
+
+    private method lexChar(): unit {
+        let start = index
+        let startLine = line
+        index = index + 1
+        while index < source.len() {
+            let piece = lspByte(source, index)
+            if piece == "\n" || piece == "'" { break }
+            if piece == "\\" { index = index + 1 }
+            if index < source.len() { index = index + 1 }
+        }
+        if index < source.len() && lspByte(source, index) == "'" {
+            index = index + 1
+        }
+        lspAddToken(facts, 102, start, index - start, startLine)
+    }
+
+    private method lspLexNumber(): unit {
+        let start = index
+        let startLine = line
+        index = index + 1
+        if index - start == 1 && lspByte(source, start) == "0" {
+            let mark = lspByte(source, index)
+            if mark == "x" || mark == "X" {
+                index = index + 1
+                while index < source.len() && TextCodec.hexValue(lspByte(source, index)) >= 0 {
+                    index = index + 1
+                }
+                lspAddToken(facts, 2, start, index - start, startLine)
+                return
+            }
+        }
+        while index < source.len() && TextCodec.isDigit(lspByte(source, index)) {
+            index = index + 1
+        }
+        lspAddToken(facts, 2, start, index - start, startLine)
+    }
+
+    private method lspLexIdent(): unit {
+        let start = index
+        let startLine = line
+        index = index + 1
+        while index < source.len() && TextCodec.isIdentCont(lspByte(source, index)) {
+            index = index + 1
+        }
+        let spelling = lspPart(source, start, index)
+        lspAddToken(facts, keyword(spelling), start, index - start, startLine)
+    }
+
+    private method keyword(spelling: string): int {
+        if spelling == "package" { return 6 }
+        if spelling == "import" { return 7 }
+        if spelling == "struct" { return 8 }
+        if spelling == "func" { return 9 }
+        if spelling == "public" { return 10 }
+        if spelling == "let" { return 11 }
+        if spelling == "var" { return 12 }
+        if spelling == "return" { return 13 }
+        if spelling == "if" { return 14 }
+        if spelling == "else" { return 15 }
+        if spelling == "while" { return 16 }
+        if spelling == "break" { return 47 }
+        if spelling == "continue" { return 48 }
+        if spelling == "null" { return 49 }
+        if spelling == "class" { return 50 }
+        if spelling == "enum" { return 51 }
+        if spelling == "trait" { return 52 }
+        if spelling == "match" { return 53 }
+        if spelling == "async" { return 54 }
+        if spelling == "await" { return 55 }
+        if spelling == "pulsar" { return 56 }
+        if spelling == "for" { return 57 }
+        if spelling == "defer" { return 58 }
+        if spelling == "in" { return 59 }
+        if spelling == "method" { return 60 }
+        if spelling == "private" { return 61 }
+        if spelling == "static" { return 64 }
+        if spelling == "interface" { return 65 }
+        if spelling == "true" { return 4 }
+        if spelling == "false" { return 5 }
+        if spelling == "const" { return 69 }
+        if spelling == "protected" { return 77 }
+        if spelling == "override" { return 76 }
+        if spelling == "try" { return 66 }
+        if spelling == "catch" { return 67 }
+        if spelling == "throw" { return 68 }
+        if spelling == "this" { return 72 }
+        if spelling == "new" { return 73 }
+        if spelling == "as" { return 74 }
+        if spelling == "is" { return 75 }
+        return 1
+    }
+
+    private method lexPunct(): unit {
+        let start = index
+        let startLine = line
+        let piece = lspByte(source, index)
+        let next = lspByte(source, index + 1)
+        if piece == "=" && next == "=" { lspAddToken(facts, 28, start, 2, startLine); index = index + 2; return }
+        if piece == "!" && next == "=" { lspAddToken(facts, 29, start, 2, startLine); index = index + 2; return }
+        if piece == "<" && next == "=" { lspAddToken(facts, 32, start, 2, startLine); index = index + 2; return }
+        if piece == ">" && next == "=" { lspAddToken(facts, 33, start, 2, startLine); index = index + 2; return }
+        if piece == "&" && next == "&" { lspAddToken(facts, 43, start, 2, startLine); index = index + 2; return }
+        if piece == "|" && next == "|" { lspAddToken(facts, 44, start, 2, startLine); index = index + 2; return }
+        if piece == "<" && next == "<" { lspAddToken(facts, 45, start, 2, startLine); index = index + 2; return }
+        if piece == ">" && next == ">" { lspAddToken(facts, 46, start, 2, startLine); index = index + 2; return }
+        if piece == "-" && next == ">" { lspAddToken(facts, 62, start, 2, startLine); index = index + 2; return }
+        if piece == "=" && next == ">" { lspAddToken(facts, 71, start, 2, startLine); index = index + 2; return }
+        var kind = 103
+        if piece == "(" { kind = 17 }
+        else if piece == ")" { kind = 18 }
+        else if piece == "{" { kind = 19 }
+        else if piece == "}" { kind = 20 }
+        else if piece == "[" { kind = 21 }
+        else if piece == "]" { kind = 22 }
+        else if piece == ":" { kind = 23 }
+        else if piece == ";" { kind = 24 }
+        else if piece == "," { kind = 25 }
+        else if piece == "." { kind = 26 }
+        else if piece == "=" { kind = 27 }
+        else if piece == "<" { kind = 30 }
+        else if piece == ">" { kind = 31 }
+        else if piece == "+" { kind = 34 }
+        else if piece == "-" { kind = 35 }
+        else if piece == "*" { kind = 36 }
+        else if piece == "/" { kind = 37 }
+        else if piece == "%" { kind = 38 }
+        else if piece == "&" { kind = 39 }
+        else if piece == "|" { kind = 40 }
+        else if piece == "^" { kind = 41 }
+        else if piece == "!" { kind = 42 }
+        else if piece == "?" { kind = 63 }
+        if kind == 103 {
+            lspError(facts, start, start + 1, "unexpected character")
+        }
+        lspAddToken(facts, kind, start, 1, startLine)
+        index = index + 1
+    }
+}

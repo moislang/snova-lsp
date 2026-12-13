@@ -10,3 +10,4 @@ node_modules/
 *.a
 *.exe
 build-*/
+__pycache__/
