@@ -1,0 +1,97 @@
+package mois.lsp
+
+import mois.compiler.analysis.result
+
+// Keep all ranges in UTF-8 bytes until Protocol converts them to UTF-16.
+class DiagnosticRanges {
+    public static method refine(facts: FileFacts, names: AnalysisNames, item: Diagnostic): unit {
+        if item.code == 1001 {
+            DiagnosticRanges.lexical(facts, item)
+            return
+        }
+        // AnalysisResult falls back to [line start, LF) for lowering
+        // failures without a source span. Never replace a precise range.
+        if item.code != 3001 || item.end <= item.start { return }
+        let line = facts.lineIndex(item.start)
+        if facts.lineStarts[line] != item.start { return }
+        var limit = facts.bytes.len()
+        if line + 1 < facts.lineStarts.len() { limit = facts.lineStarts[line + 1] - 1 }
+        if item.end != limit { return }
+
+        var low = 0
+        var high = names.useStarts.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if names.useStarts[mid] < item.start { low = mid + 1 }
+            else { high = mid }
+        }
+        while low < names.useStarts.len() && names.useStarts[low] < item.end {
+            if names.useTargets[low] < 0 {
+                let start = names.useStarts[low]
+                let end = start + names.useLengths[low]
+                let name = lspPart(facts.bytes, start, end)
+                // Builtins have no declaration in the source-local graph.
+                if name != "Console" && name != "Runtime" && name != "textBytes" && name != "bytesText" {
+                    item.start = start
+                    item.end = end
+                    item.message = "Cannot resolve '" + name + "' in this file. Check its declaration or imports."
+                    return
+                }
+            }
+            low = low + 1
+        }
+        DiagnosticRanges.expression(facts, item)
+    }
+
+    private static method expression(facts: FileFacts, item: Diagnostic): unit {
+        var low = 0
+        var high = facts.uses.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if facts.uses[mid].start < item.start { low = mid + 1 }
+            else { high = mid }
+        }
+        var call = -1
+        while low < facts.uses.len() && facts.uses[low].start < item.end {
+            let use = lspIdentUseAt(facts.uses, low)
+            if use.useKind == 4 && use.targetKind == 0 {
+                item.start = use.start
+                item.end = use.start + use.length
+                item.message = "Cannot analyze member '" + use.name + "'. Check the receiver type and member declaration."
+                return
+            }
+            if call < 0 && (use.useKind == 3 || use.useKind == 4) { call = low }
+            low = low + 1
+        }
+        if call >= 0 {
+            item.start = facts.uses[call].start
+            item.end = item.start + facts.uses[call].length
+            return
+        }
+        // No evidence for a specific token. Mark a point, not the statement.
+        while item.start < item.end && (facts.bytes[item.start] == 32 || facts.bytes[item.start] == 9) {
+            item.start = item.start + 1
+        }
+        item.end = item.start
+    }
+
+    private static method lexical(facts: FileFacts, item: Diagnostic): unit {
+        var i = 0
+        while i < facts.diagnostics.len() {
+            let local = lspDiagnosticAt(facts.diagnostics, i)
+            if local.start == item.start {
+                if local.message == "unclosed string" {
+                    item.message = "Unclosed string. Add a closing double quote."
+                    item.end = item.start + 1
+                }
+                if local.message == "unclosed block comment" {
+                    item.message = "Unclosed block comment. Add */ to close it."
+                    item.end = item.start + 2
+                }
+                if local.message == "unexpected character" { item.message = local.message }
+                return
+            }
+            i = i + 1
+        }
+    }
+}

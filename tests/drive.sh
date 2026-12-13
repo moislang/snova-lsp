@@ -242,6 +242,44 @@ if os.environ.get("MOIL_FIXTURES"):
         check("schema 4 definition at byte %d" % row["start"], definition and
               definition["uri"] == uri and definition["range"]["start"] == from_byte(target["start"]))
 
+    # A line-only lowering error must not paint the entire statement.
+    def span(text, needle):
+        start = position(text, needle)
+        return {"start": start, "end": {**start, "character": start["character"] +
+                                         len(needle.encode("utf-16-le")) // 2}}
+
+    cases = """package demo
+struct Point {
+    public var x: int
+}
+func main(): int {
+    let s = "😀"; let reader = JsonParser()
+    let p = Point(1)
+    let b = p.x + p.missing()
+    let v = p.x + missingValue
+    return reader.parse("ok")
+}
+""".replace("\n", "\r\n")
+    errors = change(6, cases)
+    targets = ["JsonParser", "missing", "missingValue", "parse"]
+    check("focused lowering errors", [d["code"] for d in errors] == [3001] * len(targets))
+    for error, target in zip(errors, targets):
+        expected_range = span(cases, target)
+        check("diagnostic on " + target, error["range"] == expected_range and
+              target in error["message"])
+
+    for version, (fragment, marker) in enumerate([('let x = "oops', '"'), ('let x = /*', '/*')], 7):
+        text = "package demo\nfunc main(): int {\n    " + fragment + "\n    return 1\n}\n"
+        errors = change(version, text)
+        check("unclosed " + marker, errors and errors[0]["code"] == 1001 and
+              errors[0]["range"] == span(text, marker) and "Unclosed" in errors[0]["message"])
+
+    incomplete = "package demo\nfunc main(): int {\n    let x = p.\n    return 1\n}\n"
+    errors = change(9, incomplete)
+    caret = span(incomplete, "p.")["end"]
+    check("missing identifier preserves caret", errors and errors[0]["code"] == 2001 and
+          errors[0]["range"] == {"start": caret, "end": caret})
+
 shutdown = request("shutdown", None)
 check("shutdown", "result" in shutdown and shutdown.get("result") is None)
 notify("exit", {})

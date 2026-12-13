@@ -10,7 +10,7 @@ class CompilerAnalysis {
         let api = AnalysisApi()
         let result = AnalysisResult()
         api.analyzeAtPath(facts.bytes, uri, result)
-        facts.diagnostics = []
+        var diagnostics: Diagnostic[] = []
         var i = 0
         while i < result.diagnosticCodes.len() {
             let item = Diagnostic()
@@ -19,9 +19,11 @@ class CompilerAnalysis {
             item.code = result.diagnosticCodes[i]
             item.severity = result.diagnosticSeverities[i]
             item.message = result.diagnosticMessages[i]
-            facts.diagnostics.push(item)
+            DiagnosticRanges.refine(facts, result.names, item)
+            diagnostics.push(item)
             i = i + 1
         }
+        facts.diagnostics = diagnostics
         var targets: int[] = []
         i = 0
         while i < result.symbolStarts.len() {
