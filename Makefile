@@ -6,7 +6,7 @@ export MOIL MOIL_SOURCE
 SOURCES := $(wildcard src/*.moi runtime/*.moi)
 COMPILER_INPUTS := $(shell if test -f "$(MOIL_SOURCE)/bootstrap/compiler-modules.list"; then find "$(MOIL_SOURCE)/bootstrap/src" "$(MOIL_SOURCE)/bootstrap/runtime" -name '*.moi'; fi)
 
-.PHONY: all install run test check test-compiler
+.PHONY: all install run test check test-compiler test-install
 all: build/mois-lsp
 
 build/mois-lsp: scripts/build-server $(SOURCES) $(COMPILER_INPUTS) $(wildcard $(MOIL_SOURCE)/bootstrap/*-modules.list)
@@ -25,5 +25,8 @@ test: build/mois-lsp
 
 test-compiler: export MOIL_FIXTURES = $(MOIL_SOURCE)/bootstrap/fixtures
 test-compiler: test
+
+test-install:
+	sh tests/install.sh
 
 check: test
