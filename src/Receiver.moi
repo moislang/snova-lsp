@@ -1,0 +1,145 @@
+package mois.lsp
+
+import mois.compiler.analysis
+import mois.compiler.analysis.result
+
+// Walk the actual tokens, so dots, commas and brackets inside literals or
+// nested calls do not change which expression owns the selector.
+class Receiver {
+    private static method opening(facts: FileFacts, last: int, left: int, right: int): int {
+        var i = last
+        var depth = 0
+        while i >= 0 {
+            let k = facts.tokens[i].kind
+            if k == right { depth = depth + 1 }
+            if right == 31 && k == 46 { depth = depth + 2 }
+            if k == left { depth = depth - 1 }
+            if depth == 0 { return i }
+            if k == 19 || k == 20 || k == 24 { break }
+            i = i - 1
+        }
+        return -1
+    }
+
+    public static method first(facts: FileFacts, dot: int): int {
+        var i = dot - 1
+        while i >= 0 {
+            while i >= 0 && facts.tokens[i].kind == 22 {
+                i = Receiver.opening(facts, i, 21, 22)
+                if i <= 0 { return i }
+                i = i - 1
+            }
+            if facts.tokens[i].kind == 18 {
+                let open = Receiver.opening(facts, i, 17, 18)
+                if open <= 0 { return open }
+                i = open - 1
+                if facts.tokens[i].kind == 31 || facts.tokens[i].kind == 46 {
+                    i = Receiver.opening(facts, i, 30, 31) - 1
+                    if i < 0 { return -1 }
+                }
+                if facts.tokens[i].kind != 1 { return open }
+            }
+            if facts.tokens[i].kind != 1 && facts.tokens[i].kind != 3 { return -1 }
+            if i < 2 || facts.tokens[i - 1].kind != 26 { return i }
+            i = i - 2
+        }
+        return -1
+    }
+
+    // Analyze an isolated binding in the same lexical environment, reusing
+    // Moil's argument inference, bounds, constructor and method resolution.
+    // Never publish diagnostics or positions from this shifted source.
+    public static method infer(facts: FileFacts, first: int, dot: int, end: int): string {
+        if first < 0 || first >= dot { return "" }
+        let start = facts.tokens[first].start
+        let stop = facts.tokens[dot].start
+        if facts.receiverDot == stop { return facts.receiverType }
+        facts.receiverDot = stop
+        facts.receiverType = ""
+        var at = first
+        while at > 0 && facts.tokens[at - 1].line == facts.tokens[first].line {
+            let k = facts.tokens[at - 1].kind
+            if k == 19 || k == 24 || k == 20 { break }
+            at = at - 1
+        }
+        let insert = facts.tokens[at].start
+        let expr = lspPart(facts.bytes, start, stop)
+        let before = lspPart(facts.bytes, 0, insert)
+        let after = lspPart(facts.bytes, insert, stop) + lspPart(facts.bytes, end, facts.bytes.len())
+        let name = "__moisReceiver" + lspInt(stop)
+        var source = before + "let " + name + " = " + expr + "\n" + after
+        source = source + Receiver.closing(facts) + facts.analysisHeaders
+        let api = AnalysisApi()
+        let result = AnalysisResult()
+        api.analyzeAtPath(textBytes(source), facts.analysisUri, result)
+        facts.receiverType = Receiver.localType(result.types, insert + 4)
+        return facts.receiverType
+    }
+
+    public static method closing(facts: FileFacts): string {
+        var depth = 0
+        var i = 0
+        while i < facts.tokens.len() {
+            if facts.tokens[i].kind == 19 { depth = depth + 1 }
+            if facts.tokens[i].kind == 20 { depth = depth - 1 }
+            i = i + 1
+        }
+        var suffix = ""
+        while depth > 0 && depth <= 32 { suffix = suffix + "\n}"; depth = depth - 1 }
+        return suffix
+    }
+
+    public static method localType(types: AnalysisTypes, start: int): string {
+        var i = 0
+        while i < types.localStarts.len() {
+            if types.localStarts[i] == start && types.localTypes[i] != 0 {
+                let name = bytesText(types.typeTextBytes(types.localTypes[i]))
+                if lspContains(name, "?") == false { return name }
+            }
+            i = i + 1
+        }
+        return ""
+    }
+
+    private static method operation(items: CompletionItem[], prefix: string, name: string, detail: string, replacement: string): unit {
+        let query = Query()
+        let group = query.score(name, prefix)
+        if group == 0 { return }
+        let item = CompletionItem()
+        item.label = name
+        item.kind = 2
+        item.sortGroup = group
+        item.detail = detail
+        if replacement != "" {
+            item.kind = 15
+            item.replacement = replacement
+        }
+        items.push(item)
+    }
+
+    public static method intrinsic(facts: FileFacts, request: Completion, items: CompletionItem[], ty: string, first: int, dot: int): bool {
+        let prefix = request.prefix
+        if ty == "string" {
+            // Strings have no array opcodes. Offer valid postfix rewrites.
+            if first < 0 || facts.tokens[first].line != facts.tokens[dot].line { return true }
+            let query = Query()
+            if query.findTop(facts, "textBytes") >= 0 || query.canInsertCall(facts, request.end) == false { return true }
+            request.receiverStart = facts.tokens[first].start
+            let expr = lspTrim(lspPart(facts.bytes, request.receiverStart, facts.tokens[dot].start))
+            let bytes = "textBytes(" + expr + ")"
+            Receiver.operation(items, prefix, "textBytes", "textBytes(string): int32[]", bytes)
+            Receiver.operation(items, prefix, "byteLength", "UTF-8 byte count: int32", bytes + ".len()")
+            return true
+        }
+        if lspEnds(ty, "[]") {
+            let element = lspSlice(ty, 0, lspSize(ty) - 2)
+            Receiver.operation(items, prefix, "len", "method len(): int32", "")
+            Receiver.operation(items, prefix, "length", "method length(): int32", "")
+            Receiver.operation(items, prefix, "get", "method get(index: int32): " + element, "")
+            Receiver.operation(items, prefix, "push", "method push(value: " + element + "): int32", "")
+            Receiver.operation(items, prefix, "pop", "method pop(): " + element, "")
+            return true
+        }
+        return false
+    }
+}

@@ -6,6 +6,9 @@ package mois.lsp
 // and declaration kinds documented for `moil analyze`. Comments use 100 and
 // 101. Char literals use 102. `@` uses 70.
 class Token {
+    public var typeColon: bool = false
+    public var constructorOwner: int = -1
+    public var fieldStart: bool = false
     public var kind: int = 0
     public var start: int = 0
     public var length: int = 0
@@ -17,6 +20,7 @@ class Token {
 }
 
 class Diagnostic {
+    public var replacement: string = ""
     public var code: int = 0
     public var start: int = 0
     public var end: int = 0
@@ -27,6 +31,11 @@ class Diagnostic {
 // Symbol kinds: 1 function, 2 struct, 3 field, 4 method, 5 class, 6 trait,
 // 7 enum, 8 interface, 9 enum variant. owner is -1 for a top-level name.
 class Symbol {
+    public var implName: string = ""
+    public var isConstructor: bool = false
+    public var arity: int = -1
+    public var isPrivate: bool = false
+    public var isStatic: bool = false
     public var kind: int = 0
     public var name: string = ""
     public var start: int = 0
@@ -41,6 +50,9 @@ class Symbol {
 
 // Local kinds: 10 immutable, 11 mutable, 12 parameter.
 class Local {
+    public var initializerEnd: int = 0
+    public var displayType: string = ""
+    public var previousInScope: int = -1
     public var kind: int = 0
     public var name: string = ""
     public var start: int = 0
@@ -52,6 +64,7 @@ class Local {
 }
 
 class Scope {
+    public var lastLocal: int = -1
     public var start: int = 0
     public var end: int = 0
     public var parent: int = -1
@@ -72,6 +85,9 @@ class IdentUse {
 }
 
 class CallSite {
+    public var typeArgs: string = ""
+    public var useIndex: int = -1
+    public var arguments: int = 0
     public var name: string = ""
     public var open: int = 0
     public var close: int = 0
@@ -84,7 +100,12 @@ class ImportDecl {
     public var end: int = 0
 }
 
-class FileFacts {
+public class FileFacts {
+    public var analysisHeaders: string = ""
+    public var analysisUri: string = ""
+    public var receiverDot: int = -1
+    public var receiverType: string = ""
+    public var semanticResponse: string = ""
     public var unicodeOffsets: int[] = []
     public var unicodeSizes: int[] = []
     public var source: string = ""
@@ -102,6 +123,11 @@ class FileFacts {
     public var packageEnd: int = 0
 
     public method reset(text: string): unit {
+        receiverDot = -1
+        receiverType = ""
+        analysisUri = ""
+        analysisHeaders = ""
+        semanticResponse = ""
         unicodeOffsets = []
         unicodeSizes = []
         bytes = textBytes(text)
@@ -156,6 +182,48 @@ class FileFacts {
         if end > bytes.len() { end = bytes.len() }
         if end < token.start { return "" }
         return lspPart(bytes, token.start, end)
+    }
+
+    public method enclosingOwner(offset: int): int {
+        var i = 0
+        while i < symbols.len() {
+            let s = lspSymbolAt(symbols, i)
+            if s.kind == 4 && s.start <= offset && offset < s.rangeEnd { return s.owner }
+            i = i + 1
+        }
+        return -1
+    }
+
+    public method instanceAt(offset: int): int {
+        var i = 0
+        while i < symbols.len() {
+            let routine = lspSymbolAt(symbols, i)
+            if routine.kind == 4 && routine.isStatic == false && routine.start <= offset && offset < routine.rangeEnd {
+                return routine.owner
+            }
+            i = i + 1
+        }
+        return -1
+    }
+
+    public method constructorOf(owner: int): int {
+        var i = owner + 1
+        while i < symbols.len() && symbols[i].owner == owner {
+            if symbols[i].isConstructor { return i }
+            i = i + 1
+        }
+        return -1
+    }
+
+    public method tokenBefore(offset: int): int {
+        var low = 0
+        var high = tokens.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if tokens[mid].start < offset { low = mid + 1 }
+            else { high = mid }
+        }
+        return low - 1
     }
 
     public method lineIndex(offset: int): int {
@@ -217,7 +285,7 @@ class FileFacts {
         var limit = bytes.len()
         if line + 1 < lineStarts.len() {
             limit = lineStarts[line + 1] - 1
-            if limit > start && TextCodec.piece(source, limit - 1) == "\r" { limit = limit - 1 }
+            if limit > start && bytes[limit - 1] == 13 { limit = limit - 1 }
         }
         var offset = start + character
         var index = firstSpan(start)

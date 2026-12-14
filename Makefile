@@ -4,12 +4,12 @@ MOIL ?= moil
 MOIL_SOURCE ?= ../moil
 export MOIL MOIL_SOURCE
 SOURCES := $(wildcard src/*.moi runtime/*.moi)
-COMPILER_INPUTS := $(shell if test -f "$(MOIL_SOURCE)/bootstrap/compiler-modules.list"; then find "$(MOIL_SOURCE)/bootstrap/src" "$(MOIL_SOURCE)/bootstrap/runtime" -name '*.moi'; fi)
+COMPILER_INPUTS := $(shell if test -f "$(MOIL_SOURCE)/bootstrap/compiler-modules.list"; then find "$(MOIL_SOURCE)/bootstrap/src" "$(MOIL_SOURCE)/bootstrap/runtime" "$(MOIL_SOURCE)/bootstrap/library" "$(MOIL_SOURCE)/bootstrap/builtin" -name '*.moi'; fi)
 
-.PHONY: all install run test check test-compiler test-install
+.PHONY: all install run test check test-compiler test-install benchmark
 all: build/mois-lsp
 
-build/mois-lsp: scripts/build-server $(SOURCES) $(COMPILER_INPUTS) $(wildcard $(MOIL_SOURCE)/bootstrap/*-modules.list)
+build/mois-lsp: scripts/build-server scripts/library-index.awk $(SOURCES) $(COMPILER_INPUTS) $(wildcard $(MOIL_SOURCE)/bootstrap/*-modules.list)
 	@scripts/build-server >&2
 
 install: build/mois-lsp
@@ -30,3 +30,6 @@ test-install:
 	sh tests/install.sh
 
 check: test
+
+benchmark: build/mois-lsp
+	python3 tests/performance.py ./build/mois-lsp

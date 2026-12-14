@@ -1,6 +1,6 @@
 package mois.runtime
 
-// Native host extension for read_bytes("/dev/stdin"). Only the server
+// Native host extension for readBytes("/dev/stdin"). Only the server
 // links this reader. Other files keep ordinary whole-file semantics.
 class LspInput {
     public static method isStream(path: int): bool {

@@ -6,31 +6,58 @@ import mois.compiler.analysis.result
 // Join compiler and editor records by source span. The local binder also
 // retains members and incomplete constructs omitted by the frontend.
 class CompilerAnalysis {
-    public static method apply(facts: FileFacts, uri: string): unit {
+    public static method apply(facts: FileFacts, uri: string, headers: string): unit {
+        facts.analysisHeaders = headers
+        facts.analysisUri = uri
         let api = AnalysisApi()
         let result = AnalysisResult()
-        api.analyzeAtPath(facts.bytes, uri, result)
-        var diagnostics: Diagnostic[] = []
+        if headers == "" { api.analyzeAtPath(facts.bytes, uri, result) }
+        else { api.analyzeAtPath(textBytes(facts.source + headers), uri, result) }
+        // A parse error inside appended declarations may actually be an
+        // unfinished construct in the buffer. Ask the parser at the real EOF.
+        if headers != "" && CompilerAnalysis.syntaxBeyond(result, facts.bytes.len()) {
+            let original = AnalysisResult()
+            api.analyzeAtPath(facts.bytes, uri, original)
+            if CompilerAnalysis.syntaxBeyond(original, -1) {
+                CompilerAnalysis.collect(facts, original, uri)
+                return
+            }
+        }
+        CompilerAnalysis.collect(facts, result, uri)
+    }
+
+    private static method syntaxBeyond(result: AnalysisResult, limit: int): bool {
         var i = 0
         while i < result.diagnosticCodes.len() {
-            let item = Diagnostic()
-            item.start = result.diagnosticStarts[i]
-            item.end = result.diagnosticEnds[i]
-            item.code = result.diagnosticCodes[i]
-            item.severity = result.diagnosticSeverities[i]
-            item.message = result.diagnosticMessages[i]
-            DiagnosticRanges.refine(facts, result.names, item)
-            diagnostics.push(item)
+            if result.diagnosticCodes[i] == 2001 && result.diagnosticStarts[i] > limit { return true }
             i = i + 1
         }
-        facts.diagnostics = diagnostics
+        return false
+    }
+
+    // CompilationPipeline requires at least one routine even for a standalone
+    // model. Only discard its generic EOF error if a private probe parses cleanly.
+    private static method modelOnly(facts: FileFacts, uri: string): bool {
+        var i = 0
+        while i < facts.tokens.len() {
+            if facts.tokens[i].kind == 9 || facts.tokens[i].kind == 60 { return false }
+            i = i + 1
+        }
+        let api = AnalysisApi()
+        let probe = AnalysisResult()
+        api.analyzeAtPath(textBytes(facts.source + "\nfunc __moisAnalysis(): int { return 0 }\n"), uri, probe)
+        return probe.diagnosticCodes.len() == 0
+    }
+
+    private static method collect(facts: FileFacts, result: AnalysisResult, uri: string): unit {
         var targets: int[] = []
-        i = 0
+        var i = 0
         while i < result.symbolStarts.len() {
             let target = CompilerAnalysis.symbolIndex(facts, result.symbolStarts[i])
             targets.push(target)
             if target >= 0 {
                 let symbol = lspSymbolAt(facts.symbols, target)
+                symbol.arity = result.symbolArities[i]
                 symbol.rangeStart = result.syntax.symbolRangeStarts[i]
                 symbol.rangeEnd = result.syntax.symbolRangeEnds[i]
                 let start = result.syntax.symbolDocStarts[i]
@@ -41,6 +68,106 @@ class CompilerAnalysis {
             i = i + 1
         }
         CompilerAnalysis.bind(facts, result.names, targets)
+        CompilerAnalysis.bindTypes(facts, result.types)
+        var diagnostics: Diagnostic[] = []
+        i = 0
+        while i < result.diagnosticCodes.len() {
+            if result.diagnosticStarts[i] > facts.bytes.len() {
+                i = i + 1
+                continue
+            }
+            let item = Diagnostic()
+            item.start = result.diagnosticStarts[i]
+            item.end = result.diagnosticEnds[i]
+            item.code = result.diagnosticCodes[i]
+            item.severity = result.diagnosticSeverities[i]
+            item.message = result.diagnosticMessages[i]
+            if item.code == 2001 && item.message == "parse error" && item.start == facts.bytes.len() && CompilerAnalysis.modelOnly(facts, uri) {
+                i = i + 1
+                continue
+            }
+            DiagnosticRanges.refine(facts, result.names, item)
+            diagnostics.push(item)
+            i = i + 1
+        }
+        facts.diagnostics = diagnostics
+        if diagnostics.len() > 0 { CompilerAnalysis.recoverSelector(facts) }
+    }
+
+    // A trailing dot can make the parser consume the next statement as a
+    // member. Retry once with that dot blanked, preserving all byte offsets.
+    // Only reuse local types. Keep unrelated diagnostics from the real source.
+    private static method recoverSelector(facts: FileFacts): unit {
+        var i = facts.tokens.len() - 1
+        while i > 0 {
+            let dot = lspTokenAt(facts.tokens, i)
+            if dot.kind == 26 && (i + 1 == facts.tokens.len() || facts.tokens[i + 1].line > dot.line ||
+                facts.tokens[i + 1].kind == 20 || facts.tokens[i + 1].kind == 18 || facts.tokens[i + 1].kind == 24) {
+                let first = Receiver.first(facts, i)
+                if first >= 0 && (first == 0 || (facts.tokens[first - 1].kind != 7 && facts.tokens[first - 1].kind != 6)) {
+                    let repaired = textBytes(facts.source + Receiver.closing(facts) + facts.analysisHeaders)
+                    repaired[dot.start] = 32
+                    let api = AnalysisApi()
+                    let result = AnalysisResult()
+                    api.analyzeAtPath(repaired, facts.analysisUri, result)
+                    CompilerAnalysis.bindTypes(facts, result.types)
+                    // A plain inferred binding already gives the exact type
+                    // of its entire RHS. Reuse it for the following request.
+                    var bindingStart = -1
+                    if first >= 3 && facts.tokens[first - 1].kind == 27 &&
+                        (facts.tokens[first - 3].kind == 11 || facts.tokens[first - 3].kind == 12) {
+                        bindingStart = facts.tokens[first - 3].start
+                        let inferred = Receiver.localType(result.types, facts.tokens[first - 2].start)
+                        if inferred != "" {
+                            facts.receiverDot = dot.start
+                            facts.receiverType = inferred
+                        }
+                    }
+                    // A type qualifier alone (let x = Console.) need not
+                    // be a legal value even after removing the dot.
+                    if result.diagnosticCodes.len() == 0 || bindingStart >= 0 {
+                        var j = 0
+                        while j < facts.diagnostics.len() {
+                            let d = lspDiagnosticAt(facts.diagnostics, j)
+                            if d.code == 3001 && facts.lineIndex(d.start) == dot.line - 1 &&
+                                (result.diagnosticCodes.len() == 0 || (d.start == bindingStart && d.end == d.start)) {
+                                d.code = 2001
+                                d.start = dot.end()
+                                d.end = d.start
+                                d.message = "Expected a member name after '.'."
+                            }
+                            j = j + 1
+                        }
+                    }
+                    return
+                }
+            }
+            i = i - 1
+        }
+    }
+
+    // Keep the base name for member lookup and the full instantiation for display.
+    private static method bindTypes(facts: FileFacts, types: AnalysisTypes): unit {
+        var cursor = 0
+        var i = 0
+        while i < types.localStarts.len() && cursor < facts.locals.len() {
+            let start = types.localStarts[i]
+            while cursor < facts.locals.len() && facts.locals[cursor].start < start { cursor = cursor + 1 }
+            let ty = types.localTypes[i]
+            if cursor < facts.locals.len() && facts.locals[cursor].start == start && ty != 0 {
+                let local = lspLocalAt(facts.locals, cursor)
+                let spelling = bytesText(types.typeTextBytes(ty))
+                if spelling != "" && lspIndex(spelling, "?") < 0 {
+                    local.displayType = spelling
+                    local.typeName = spelling
+                    let angle = lspIndex(spelling, "<")
+                    if angle > 0 && lspSlice(spelling, lspSize(spelling) - 1, lspSize(spelling)) == ">" {
+                        local.typeName = lspSlice(spelling, 0, angle)
+                    }
+                }
+            }
+            i = i + 1
+        }
     }
 
     private static method bind(facts: FileFacts, names: AnalysisNames, targets: int[]): unit {

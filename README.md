@@ -44,6 +44,8 @@ make test-compiler
 
 The two test targets use Python 3 as a test client, starting the server with an empty PATH. The compiler test checks navigation against the schema 4 fixture. Run `make test-install` separately to exercise the network installer, checksum failure handling, a real LSP session and removal under an isolated prefix.
 
+Run `make benchmark` to time stdio requests against `src/Main.moi`. Each row reports the first round trip, the median of seven requests (one for opening), and a digest of the decoded results. Compare binaries using the same source tree and workspace path. The edit benchmark changes a trailing comment on each iteration and waits for diagnostics for that version.
+
 When releasing a new server snapshot, update the source revision and corresponding archive digest in `install.sh` after pushing the source commit. The installer pins an already published revision so its own content is outside the checksum calculation.
 
 `scripts/build-server` links the analysis pipeline into the server in manifest order and stages a private runtime copy for streaming stdin. The compiler checkout and its CLI stay unchanged. The server has its own entry point and contains no compiler command dispatcher.
@@ -51,6 +53,200 @@ When releasing a new server snapshot, update the source revision and correspondi
 The server calls `AnalysisApi.analyzeAtPath` directly on in-memory buffers. It matches compiler declarations and references by UTF-8 byte offset. The local binder supplies members, completion details and incomplete constructs. Single-file diagnostics can report unresolved project dependencies.
 
 When Moil returns a whole line for error 3001, the server uses the compiler's name graph and local bindings to highlight a likely unresolved name or member. If there is no candidate, it marks a point at the start of the statement. These locations are estimates. Explicit compiler spans and insertion points take precedence. For unclosed strings and block comments, the server highlights the opening delimiter.
+
+## Standard library completion
+
+The build indexes classes, functions, interfaces, structs and traits from the selected Moil checkout under `bootstrap/library` and `bootstrap/builtin`. Member signatures are parsed on demand. The executable includes this snapshot and the intrinsic `Runtime` and `Console` APIs. No compiler process or library checkout is needed for completion. Rebuild to refresh the snapshot.
+
+The server links the compiler analysis API privately. Applications can import standard library packages, builtins and project dependencies. The namespace `mois.compiler` and its descendants are reserved. Moil reports `MOISL4028` for these imports, including imports of individual files.
+
+- Type `InMp` to find `IntMap` by abbreviation.
+- Prefix matches rank ahead of subsequence matches. Within each group, local variables and visible declarations rank ahead of new imports. Start typing to include functions outside the current scope.
+- Clients that advertise snippet support can insert a function or method call with the cursor between the parentheses. Existing parentheses are preserved.
+- Type `IntM` and select `IntMap` to add `import moilang.library.collections.map.IntMap`. An existing package or type import is reused.
+- On an unresolved class name, use the editor's quick fix to insert the import. Complete a path directly after `import moilang.library.`.
+- For a variable of type `IntMap`, type `table.` to see its public methods.
+
+Migrate existing `mois.library.*` imports to `moilang.library.*` and use the matching standard library checkout. To build the program, the compiler still needs the matching package sources on the project's search paths (such as `library.paths` for the standard library). Editor suggestions do not change project configuration.
+
+## Required imports
+
+Use a Moil checkout with file-local import checks when building the server. Console output requires `import builtin.io.console` and Runtime calls require `import builtin.runtime` in each file that uses them. The LSP reports missing imports on the identifier. Accept a completion or use the import quick fix to add the declaration. Unresolved types in annotations are errors even when the variable is unused.
+
+```moi
+package com.aggitech
+
+import builtin.io.console
+
+func main() {
+    Console.printline("Olá!")
+}
+```
+
+## Moidoc
+
+Place a `/** ... */` block or consecutive `///` lines immediately above a declaration. Start with a short Markdown description, then put each tag on its own line. Use the parameter name from the signature.
+
+```mois
+package demo
+
+/**
+ * Adds two integers.
+ *
+ * @param left First value
+ * @param right Second value
+ * @return The sum of both values
+ * @example add(1, 2)
+ */
+public func add(left: int, right: int): int {
+    return left + right
+}
+```
+
+Use `@throws ErrorType description` for an error, `@see` for related APIs and `@deprecated` to suggest a replacement. An `@example` section extends to the next tag or the end of the comment. Examples are displayed as Moi code. The server never executes them.
+
+The Moil lexer already records these documentation comments. The server formats the attached text for hover, completion and signature help. Parameter hints use the matching `@param` entry. The generated standard library index contains signatures and does not include Moidoc text.
+
+## Class constructors and program arguments
+
+A class can declare one instance constructor with a block body. Its
+parameters define the arguments of the class call. Field initializers and
+defaults run before the constructor body. A class without an explicit
+constructor retains positional field initialization. A method named
+`new` is an ordinary method.
+
+```mois
+package demo
+import builtin.runtime
+import builtin.io.console
+
+class User {
+    id: int64
+    public constructor(id: int64) {
+        this.id = id
+    }
+    public method getId(): int64 { return this.id }
+}
+
+func main(): int {
+    let user = User(42)
+    Console.printline(user.getId())
+    Console.printline(Runtime.argument("type"))
+    return 0
+}
+```
+
+Inside a constructor or instance method, `this` refers to the current
+instance. A parameter or local with the same name takes precedence.
+Use `this.id` to distinguish a field from a parameter named `id`.
+Static methods have no implicit receiver. Constructor overloading and
+private constructors are unsupported.
+
+`Runtime.argument(0)` reads the first program argument. With a string
+key, `Runtime.argument("type")` returns the first exact match for
+`type=value`, `--type=value` or `--type value`, keeping any further equals
+signs. A separate value cannot begin with `--`. An empty or absent value
+yields an empty string. Known invalid key types report MOISL4029.
+
+## Generic classes, structs and functions
+
+```mois
+package demo
+
+struct Pair<K, V> {
+    var key: K
+    var value: V
+}
+
+class Box<T> {
+    value: T
+    public constructor(value: T) { this.value = value }
+    public method get(): T { return this.value }
+}
+
+func identity<T>(value: T): T { return value }
+
+func main(): int {
+    let pair = Pair("id", 42)
+    let box = Box(pair)
+    let copy = identity<Box<Pair<string, int>>>(box)
+    let result = copy.get()
+    return result.value
+}
+```
+
+`Pair("id", 42)` infers its two parameters from positional fields.
+`Box(pair)` infers its parameter from the constructor signature. Type
+arguments can also be supplied explicitly to functions and methods.
+A binding or return type can supply a constructor's missing arguments,
+as in `let e: Empty<int> = Empty()` for `class Empty<T> {}`.
+
+An explicit type argument must satisfy all declared bounds, including
+those on nested types. Repeated occurrences of the same inferred
+parameter must agree. Use explicit arguments if the inputs do not
+determine every parameter. MOISL4030 indicates a type argument count
+mismatch in a call. MOISL4031 indicates missing inference information.
+
+Hover and completion details for locals use the compiler's inferred
+type, so `box` displays as `Box<Pair<string, int32>>`. Signature help
+recognizes nested type arguments and keeps commas inside types separate
+from value parameters. For a receiver of type `Box<Pair<string, int32>>`,
+completion and signature help substitute the receiver arguments and
+display `get(): Pair<string, int32>`.
+
+## Completion and deep completion
+
+The server scores the prefix before the cursor. When editing in the middle
+of an identifier, accepting a candidate replaces the complete identifier.
+The server ranks results by expected type, name match, scope, import cost
+and path length. Ties use label order. Expected types come from simple
+bindings, assignments, returns and resolved call parameters. The binder
+supplies explicit type arguments when analysis of an unfinished file fails.
+
+A class name exposes static methods. An instance exposes fields and
+instance methods, including methods from an `impl` in the class file.
+Constructors are excluded from selectors. Private members are visible
+only inside their owner. For example, `Console.` offers `print`,
+`printline`, `println` and `readln`. With `import builtin.io.console`,
+`let name = Console.readln()` reads one line as a string. File input
+uses `readBytes(path)` and returns a byte array.
+
+Member lookup prefers a declaration in the current file, then the same
+package, an explicit type or library file import, and finally a package
+import. Equally ranked owners are ambiguous and yield no members.
+The same lookup and visibility rules apply at every deep search step.
+
+For `root: Root<Leaf>` with a field `child: T` and method `current(): T`,
+typing `root.na` can offer `child.name` and `current().name`. Accepting the
+second suggestion produces `root.current().name`. A method requiring an
+argument can be the final suggestion but cannot be an intermediate step.
+
+The search walks visible values breadth first, caches owners per request
+and rejects repeated member declarations on the same path. It retains three
+deep suggestions alongside direct matches. Without a prefix it only adds
+chains matching a known expected type. Type annotations, imports, comments
+and literal text bypass this search. Search limits are three generated
+steps, 128 lexical roots and 512 examined deep members. The queue stops
+growing at 435 examined members. Response time depends on the workspace. For a typed selector such as
+`identity(entries).get("key", fallback).`, the server asks the compiler
+to infer the receiver in the current scope. This supports nested arguments,
+explicit or inferred generics and calls with arguments. A trailing dot
+can be blanked in a private analysis copy to recover local types while
+preserving original byte offsets. The result cache belongs to the current
+buffer version. Incomplete expressions may still lack a type if preceding
+errors prevent analysis.
+
+For a string such as `Runtime.argument("type")`, the single-line postfix
+suggestions `textBytes` and `byteLength` rewrite the receiver to
+`textBytes(expr)` and `textBytes(expr).len()`. The latter counts UTF-8
+bytes. Array suggestions include `get`, `push`, `pop`, `len` and `length`
+with the inferred element type.
+
+## Editing feedback
+
+- For a field written as `int id`, diagnostic 2001 offers a quick fix to write `id: int`. The edit preserves visibility, initializers and surrounding text. After a declaration colon, completion suggests types.
+- For `add(1)` with the declaration above, diagnostic 4006 names the callee and reports the expected and supplied counts. The expected count comes from the resolved compiler signature. A method's receiver is excluded.
+- Functions and methods have reference lenses. The client resolves each count on demand. Activating a lens shows up to 20 reference line numbers in the current file. The server rejects stale lenses after an edit.
 
 ## What the editor gets
 
@@ -65,9 +261,9 @@ When Moil returns a whole line for error 3001, the server uses the compiler's na
 - Semantic tokens
 - A file watcher registration when the client allows it
 
-Open files are the workspace. On startup the server also reads `bootstrap/compiler-modules.list` when that file is under the workspace root, which is how a Moil checkout is indexed before each file is opened.
+The server indexes open files and looks for unopened `Type.moi` siblings referenced by name inside the workspace. For files that group multiple declarations, list their filenames in an optional `mois.sources` next to the source, one sibling filename per line. This is an editor index hint and does not grant access to declarations in other packages. On startup the server also reads `bootstrap/compiler-modules.list` when that file is under the workspace root, which is how a Moil checkout is indexed before each file is opened.
 
-Positions and semantic token lengths use UTF-16. The client must send full document changes.
+Positions and semantic token lengths use UTF-16. The server accepts incremental UTF-16 edits in order and full document replacements.
 
 ## Layout
 
@@ -75,11 +271,17 @@ Positions and semantic token lengths use UTF-16. The client must send full docum
 | --- | --- |
 | `src/Main.moi` | Process entry and the offline self-test |
 | `src/Server.moi` | LSP session, documents, and cross-file queries |
+| `scripts/library-index.awk`, `src/Library.moi` | Embedded library signatures and import suggestions |
+| `src/Moidoc.moi` | Documentation tags and Markdown rendering |
+| `src/ReferenceLens.moi` | Deferred file-local reference counts |
 | `src/DiagnosticRanges.moi` | Diagnostic locations and contextual messages |
 | `src/Lexer.moi` | Tokens and lexical diagnostics |
 | `src/CompilerAnalysis.moi` | Compiler diagnostics, declarations, scopes and use targets |
 | `src/Binder.moi` | Declarations, scopes, and name uses |
-| `src/Query.moi` | Hover, completion, navigation, semantic tokens |
+| `src/Query.moi` | Hover, lexical candidates, navigation, semantic tokens |
+| `src/Completion.moi` | Selection, type context and ranking |
+| `src/Receiver.moi` | Typed selectors, calls and intrinsic operations |
+| `src/DeepCompletion.moi` | Receiver resolution and bounded member search |
 | `src/Json.moi` | JSON codec |
 | `runtime/Stdin.moi` | Native chunk reader for stdio |
 | `src/Transport.moi` | `Content-Length` framing |

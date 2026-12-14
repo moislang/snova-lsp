@@ -6,6 +6,7 @@ class HoverInfo {
 }
 
 class SourceSpan {
+    public var doc: string = ""
     public var found: bool = false
     public var start: int = 0
     public var end: int = 0
@@ -13,9 +14,15 @@ class SourceSpan {
 }
 
 class CompletionItem {
+    public var replacement: string = ""
+    public var doc: string = ""
     public var label: string = ""
     public var kind: int = 1
     public var detail: string = ""
+    public var depth: int = 0
+    public var calls: int = 0
+    public var score: int = 0
+    public var filter: string = ""
     public var sortGroup: int = 1
     public var importPath: string = ""
 }
@@ -122,19 +129,38 @@ class Query {
         let span = SourceSpan()
         let offset = facts.offsetAt(line, character)
         var index = 0
-        var matched = false
-        while index < facts.calls.len() && matched == false {
+        var nearest = -1
+        while index < facts.calls.len() {
             let call = lspCallSiteAt(facts.calls, index)
-            if offset >= call.open && offset <= call.close {
+            if offset >= call.open && offset <= call.close && call.open > nearest {
                 let active = activeParameter(call, offset)
-                let symbol = findTop(facts, call.name)
+                let use = lspIdentUseAt(facts.uses, call.useIndex)
+                var symbol = -1
+                if use.targetKind == 1 { symbol = use.targetIndex }
+                if symbol >= 0 && facts.symbols[symbol].kind == 5 {
+                    let ctor = facts.constructorOf(symbol)
+                    if ctor >= 0 { symbol = ctor }
+                }
+                span.doc = ""
+                if symbol >= 0 { span.doc = facts.symbols[symbol].doc }
                 var label = call.name
-                if symbol >= 0 { label = facts.symbols[symbol].detail }
+                if symbol >= 0 {
+                    label = facts.symbols[symbol].detail
+                    let owner = facts.symbols[symbol].owner
+                    if facts.symbols[symbol].isConstructor {
+                        label = memberDetail(facts.symbols[owner].detail, call.typeArgs, label, "")
+                        label = call.name + call.typeArgs + lspSlice(label, lspIndex(label, "("), lspSize(label))
+                    } else if owner >= 0 {
+                        label = memberDetail(facts.symbols[owner].detail, receiverType(facts, use.receiver, offset), label, call.typeArgs)
+                    } else { label = memberDetail("", "", label, call.typeArgs) }
+                } else if call.name == "argument" && use.receiver == "Runtime" {
+                    label = "Runtime.argument(index: int | string): string"
+                }
                 if label == "" { label = call.name }
                 span.found = true
                 span.start = active
                 span.label = label
-                matched = true
+                nearest = call.open
             }
             index = index + 1
         }
@@ -142,19 +168,82 @@ class Query {
     }
 
     public method complete(facts: FileFacts, line: int, character: int): CompletionItem[] {
+        let request = Completion()
+        request.select(facts, facts.offsetAt(line, character))
+        return collect(facts, line, character, request, [], [])
+    }
+
+    public method collect(facts: FileFacts, line: int, character: int, request: Completion, documents: Document[], modules: Document[]): CompletionItem[] {
         var items: CompletionItem[] = []
         let offset = facts.offsetAt(line, character)
-        if insideTrivia(facts, offset) == false {
-            let prefix = prefixAt(facts, offset)
-            let dot = memberReceiver(facts, offset, prefix)
-            if dot != "" {
-                addMembers(facts, dot, prefix, offset, items)
+        if insideTrivia(facts, offset) == false && request.defining(facts) == false {
+            let prefix = request.prefix
+            let beforeDot = facts.tokenBefore(request.start)
+            let deep = DeepCompletion()
+            if beforeDot >= 0 && facts.tokens[beforeDot].kind == 26 {
+                let first = Receiver.first(facts, beforeDot)
+                if first >= 0 { request.infer(facts, line, character, facts.tokens[first].start) }
+                var instance = ""
+                if first >= 0 {
+                    let last = facts.tokens[beforeDot - 1].kind
+                    if last == 18 || last == 22 || facts.receiverDot == facts.tokens[beforeDot].start {
+                        instance = Receiver.infer(facts, first, beforeDot, request.end)
+                    }
+                    if first == beforeDot - 1 && last == 3 { instance = "string" }
+                    if instance == "" { instance = deep.selector(facts, beforeDot, offset, documents, modules) }
+                    if instance == "" && first < beforeDot - 1 && last == 1 {
+                        instance = Receiver.infer(facts, first, beforeDot, request.end)
+                    }
+                }
+                if instance != "" {
+                    if Receiver.intrinsic(facts, request, items, instance, first, beforeDot) == false {
+                        deep.search(facts, request, items, true, instance, documents, modules)
+                    }
+                } else if first >= 0 && first == beforeDot - 1 && facts.tokens[first].kind == 1 {
+                    let name = facts.tokenText(facts.tokens[first])
+                    deep.staticMembers(facts, request, name, items, documents, modules)
+                }
             } else {
-                addKeywords(prefix, items)
-                addVisible(facts, prefix, offset, items)
+                if typeContext(facts, offset, prefix) {
+                    addWords("int int8 int16 int32 int64 uint8 uint16 uint32 uint64 string bool unit", prefix, 25, "type", items)
+                } else {
+                    addKeywords(prefix, items)
+                    let before = facts.tokenBefore(offset)
+                    if before >= 0 && prefix != "" && facts.tokens[before].constructorOwner >= 0 &&
+                        facts.constructorOf(facts.tokens[before].constructorOwner) < 0 {
+                        addWords("constructor", prefix, 14, "constructor() { }", items)
+                    }
+                }
+                addVisible(facts, prefix, request.start, items)
+                if typeContext(facts, offset, prefix) == false {
+                    if hasItem(items, "readBytes") == false {
+                        addWords("readBytes", prefix, 3, "func readBytes(path: string): int32[]", items)
+                    }
+                    request.infer(facts, line, character, request.start)
+                    deep.search(facts, request, items, false, "", documents, modules)
+                }
             }
         }
         return items
+    }
+
+    public method typeContext(facts: FileFacts, offset: int, prefix: string): bool {
+        var i = facts.tokenBefore(offset - lspSize(prefix))
+        if i < 0 { return false }
+        if facts.tokens[i].typeColon { return true }
+        if facts.tokens[i].kind != 30 && facts.tokens[i].kind != 25 { return false }
+        // A comma inside a nested type is not an argument separator.
+        var depth = 0
+        while i >= 0 {
+            let k = facts.tokens[i].kind
+            if facts.tokens[i].typeColon { return depth > 0 }
+            if k == 30 { depth = depth + 1 }
+            else if k == 31 { depth = depth - 1 }
+            else if k == 46 { depth = depth - 2 }
+            else if k != 1 && k != 25 && k != 21 && k != 22 && k != 26 { break }
+            i = i - 1
+        }
+        return false
     }
 
     public method prefixAt(facts: FileFacts, offset: int): string {
@@ -235,15 +324,27 @@ class Query {
     }
 
     public method importInsert(facts: FileFacts): int {
-        if facts.packageEnd > 0 { return facts.packageEnd }
-        return 0
+        var end = facts.packageEnd
+        if facts.imports.len() > 0 { end = facts.imports[facts.imports.len() - 1].end }
+        if end <= 0 { return 0 }
+        while end < facts.bytes.len() && facts.bytes[end] != 10 { end = end + 1 }
+        if end < facts.bytes.len() { end = end + 1 }
+        return end
+    }
+
+    public method importText(facts: FileFacts, path: string): string {
+        var newline = "\n"
+        if facts.lineStarts.len() > 1 && facts.lineStarts[1] >= 2 && facts.bytes[facts.lineStarts[1] - 2] == 13 { newline = "\r\n" }
+        let at = importInsert(facts)
+        if at > 0 && facts.bytes[at - 1] != 10 { return newline + "import " + path + newline }
+        return "import " + path + newline
     }
 
     private method symbolMarkdown(facts: FileFacts, symbol: Symbol): string {
         var text = "```mois\n" + symbol.detail + "\n```"
         if symbol.detail == "" { text = "```mois\n" + symbol.name + "\n```" }
         if facts.packageName != "" { text = text + "\n\n`" + facts.packageName + "`" }
-        if symbol.doc != "" { text = text + "\n\n" + symbol.doc }
+        if symbol.doc != "" { text = text + "\n\n" + Moidoc.render(symbol.doc, "") }
         return text
     }
 
@@ -252,40 +353,48 @@ class Query {
         if local.kind == 11 { label = "var" }
         if local.kind == 12 { label = "param" }
         var text = "```mois\n" + label + " " + local.name
-        if local.typeName != "" { text = text + ": " + local.typeName }
+        if local.displayType != "" { text = text + ": " + local.displayType }
+        else if local.typeName != "" { text = text + ": " + local.typeName }
         return text + "\n```"
     }
 
+    // Binder appends these tables in source order. Find the last start at or before the cursor.
     private method symbolAt(facts: FileFacts, offset: int): int {
-        var index = 0
-        var found = -1
-        while index < facts.symbols.len() {
-            let symbol = lspSymbolAt(facts.symbols, index)
-            if offset >= symbol.start && offset <= symbol.start + symbol.length {
-                found = index
-            }
-            index = index + 1
+        var low = 0
+        var high = facts.symbols.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if facts.symbols[mid].start <= offset { low = mid + 1 }
+            else { high = mid }
         }
-        return found
+        let i = low - 1
+        if i >= 0 && offset <= facts.symbols[i].start + facts.symbols[i].length { return i }
+        return -1
     }
 
     private method localAt(facts: FileFacts, offset: int): int {
-        var index = 0
-        while index < facts.locals.len() {
-            let local = lspLocalAt(facts.locals, index)
-            if offset >= local.start && offset <= local.start + local.length { return index }
-            index = index + 1
+        var low = 0
+        var high = facts.locals.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if facts.locals[mid].start <= offset { low = mid + 1 }
+            else { high = mid }
         }
+        let i = low - 1
+        if i >= 0 && offset <= facts.locals[i].start + facts.locals[i].length { return i }
         return -1
     }
 
     private method useAt(facts: FileFacts, offset: int): int {
-        var index = 0
-        while index < facts.uses.len() {
-            let use = lspIdentUseAt(facts.uses, index)
-            if offset >= use.start && offset < use.start + use.length { return index }
-            index = index + 1
+        var low = 0
+        var high = facts.uses.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if facts.uses[mid].start <= offset { low = mid + 1 }
+            else { high = mid }
         }
+        let i = low - 1
+        if i >= 0 && offset < facts.uses[i].start + facts.uses[i].length { return i }
         return -1
     }
 
@@ -360,21 +469,27 @@ class Query {
         return active
     }
 
-    private method insideTrivia(facts: FileFacts, offset: int): bool {
-        var index = 0
-        while index < facts.tokens.len() {
-            let token = lspTokenAt(facts.tokens, index)
-            if offset >= token.start && offset < token.end() {
-                if token.kind == 3 || token.kind == 100 || token.kind == 101 || token.kind == 102 {
-                    return true
-                }
-            }
-            index = index + 1
+    public method insideTrivia(facts: FileFacts, offset: int): bool {
+        var low = 0
+        var high = facts.tokens.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if facts.tokens[mid].start <= offset { low = mid + 1 }
+            else { high = mid }
         }
-        return false
+        if low == 0 { return false }
+        let token = lspTokenAt(facts.tokens, low - 1)
+        if token.kind == 100 { return offset <= token.end() }
+        if offset == token.end() {
+            if token.kind == 2 { return true }
+            if token.kind == 3 { return token.length == 1 || facts.bytes[offset - 1] != 34 }
+            if token.kind == 101 { return token.length < 4 || facts.bytes[offset - 1] != 47 }
+            if token.kind == 102 { return token.length == 1 || facts.bytes[offset - 1] != 39 }
+        }
+        return offset < token.end() && (token.kind == 3 || token.kind == 101 || token.kind == 102)
     }
 
-    private method memberReceiver(facts: FileFacts, offset: int, prefix: string): string {
+    public method memberReceiver(facts: FileFacts, offset: int, prefix: string): string {
         var cursor = offset - lspSize(prefix) - 1
         while cursor >= 0 && TextCodec.isSpace(lspByte(facts.bytes, cursor)) {
             cursor = cursor - 1
@@ -392,7 +507,7 @@ class Query {
         return lspPart(facts.bytes, cursor + 1, end)
     }
 
-    private method visible(facts: FileFacts, local: Local, offset: int): bool {
+    public method visible(facts: FileFacts, local: Local, offset: int): bool {
         if local.start > offset { return false }
         var start = local.scopeStart
         var end = local.scopeEnd
@@ -407,7 +522,7 @@ class Query {
         return offset >= start && offset < end
     }
 
-    private method hasItem(items: CompletionItem[], name: string): bool {
+    public method hasItem(items: CompletionItem[], name: string): bool {
         var index = 0
         while index < items.len() {
             if items[index].label == name { return true }
@@ -416,36 +531,41 @@ class Query {
         return false
     }
 
-    private method addMembers(facts: FileFacts, receiver: string, prefix: string, offset: int, items: CompletionItem[]): unit {
-        var owner = -1
-        var index = 0
-        while index < facts.locals.len() {
-            let local = lspLocalAt(facts.locals, index)
-            if local.name == receiver && visible(facts, local, offset) {
-                owner = findTop(facts, local.typeName)
+    public method receiverType(facts: FileFacts, receiver: string, offset: int): string {
+        var i = facts.locals.len() - 1
+        while i >= 0 {
+            let local = lspLocalAt(facts.locals, i)
+            if local.name == receiver && available(facts, local, offset) {
+                if local.displayType != "" { return local.displayType }
+                return local.typeName
             }
-            index = index + 1
+            i = i - 1
         }
-        if owner < 0 { owner = findTop(facts, receiver) }
-        index = 0
-        while index < facts.symbols.len() {
-            let symbol = lspSymbolAt(facts.symbols, index)
-            if symbol.owner == owner && owner >= 0 && score(symbol.name, prefix) > 0 {
-                items.push(itemFor(symbol, score(symbol.name, prefix)))
-            }
-            index = index + 1
-        }
+        return ""
+    }
+
+    public method memberDetail(owner: string, instance: string, detail: string, methodArgs: string): string {
+        if instance == "" && methodArgs == "" { return detail }
+        let types = MemberTypes()
+        if instance != "" { types.bind(owner, instance) }
+        if lspIndex(detail, "(") >= 0 { types.bind(detail, methodArgs) }
+        return types.render(detail)
+    }
+
+    public method available(facts: FileFacts, local: Local, offset: int): bool {
+        return local.name != "_" && offset > local.initializerEnd && visible(facts, local, offset)
     }
 
     private method addVisible(facts: FileFacts, prefix: string, offset: int, items: CompletionItem[]): unit {
         var index = facts.locals.len() - 1
         while index >= 0 {
             let local = lspLocalAt(facts.locals, index)
-            if visible(facts, local, offset) && score(local.name, prefix) > 0 && hasItem(items, local.name) == false {
+            if available(facts, local, offset) && score(local.name, prefix) > 0 && hasItem(items, local.name) == false {
                 let item = CompletionItem()
                 item.label = local.name
                 item.kind = 6
                 item.detail = local.typeName
+                if local.displayType != "" { item.detail = local.displayType }
                 item.sortGroup = score(local.name, prefix)
                 items.push(item)
             }
@@ -454,7 +574,7 @@ class Query {
         index = 0
         while index < facts.symbols.len() {
             let symbol = lspSymbolAt(facts.symbols, index)
-            if symbol.owner < 0 && score(symbol.name, prefix) > 0 && hasItem(items, symbol.name) == false {
+            if symbol.owner < 0 && symbol.name != "_" && score(symbol.name, prefix) > 0 && hasItem(items, symbol.name) == false {
                 items.push(itemFor(symbol, score(symbol.name, prefix)))
             }
             index = index + 1
@@ -463,6 +583,10 @@ class Query {
 
     private method addKeywords(prefix: string, items: CompletionItem[]): unit {
         let words = "package import func method struct class enum trait interface public private static let var return if else while for match break continue null true false async await pulsar defer in"
+        addWords(words, prefix, 14, "keyword", items)
+    }
+
+    private method addWords(words: string, prefix: string, kind: int, detail: string, items: CompletionItem[]): unit {
         let parts = TextCodec.split(words, " ")
         var index = 0
         while index < parts.len() {
@@ -470,8 +594,8 @@ class Query {
             if score(word, prefix) > 0 {
                 let item = CompletionItem()
                 item.label = word
-                item.kind = 14
-                item.detail = "keyword"
+                item.kind = kind
+                item.detail = detail
                 item.sortGroup = score(word, prefix)
                 items.push(item)
             }
@@ -479,8 +603,9 @@ class Query {
         }
     }
 
-    private method itemFor(symbol: Symbol, group: int): CompletionItem {
+    public method itemFor(symbol: Symbol, group: int): CompletionItem {
         let item = CompletionItem()
+        item.doc = symbol.doc
         item.label = symbol.name
         item.kind = completionKind(symbol.kind)
         item.detail = symbol.detail
@@ -501,24 +626,36 @@ class Query {
         return 1
     }
 
-    private method score(label: string, prefix: string): int {
-        if prefix == "" { return 1 }
-        if lspStarts(lspLower(label), lspLower(prefix)) { return 3 }
-        let hay = lspLower(label)
-        let needle = lspLower(prefix)
-        var hayAt = 0
-        var needleAt = 0
-        while hayAt < lspSize(hay) && needleAt < lspSize(needle) {
-            if lspSlice(hay, hayAt, hayAt + 1) == lspSlice(needle, needleAt, needleAt + 1) {
-                needleAt = needleAt + 1
-            }
-            hayAt = hayAt + 1
-        }
-        if needleAt == lspSize(needle) { return 2 }
-        return 0
+    public method canInsertCall(facts: FileFacts, offset: int): bool {
+        var cursor = offset
+        while cursor < facts.bytes.len() && (facts.bytes[cursor] == 32 || facts.bytes[cursor] == 9) { cursor = cursor + 1 }
+        if cursor == facts.bytes.len() { return true }
+        let next = facts.bytes[cursor]
+        return next != 40 && next != 60 && lspIdentByte(next) == false
     }
 
-    private method findTop(facts: FileFacts, name: string): int {
+    public method score(label: string, prefix: string): int {
+        if prefix == "" { return 1 }
+        return Query.matchName(label, textBytes(lspLower(prefix)))
+    }
+
+    public static method matchName(label: string, needle: int[]): int {
+        if needle.len() == 0 { return 1 }
+        let bytes = textBytes(label)
+        var i = 0
+        var j = 0
+        while i < bytes.len() && j < needle.len() {
+            var code = bytes[i]
+            if code >= 65 && code <= 90 { code = code + 32 }
+            if code == needle[j] { j = j + 1 }
+            i = i + 1
+        }
+        if j != needle.len() { return 0 }
+        if i == j { return 3 }
+        return 2
+    }
+
+    public method findTop(facts: FileFacts, name: string): int {
         var index = 0
         var found = -1
         while index < facts.symbols.len() {
@@ -576,7 +713,86 @@ class Query {
         if kind >= 4 && kind <= 16 { return true }
         if kind >= 47 && kind <= 61 { return true }
         if kind >= 64 && kind <= 69 { return true }
-        if kind == 72 || kind == 73 || kind == 74 || kind == 75 { return true }
+        if kind == 74 || kind == 75 { return true }
         return false
+    }
+}
+
+// Pair a declaration's parameters with concrete arguments without flattening
+// nested lists. Substitute whole identifiers only in type positions.
+class MemberTypes {
+    public var names: string[] = []
+    public var values: string[] = []
+
+    private method arguments(text: string): string[] {
+        var parts: string[] = []
+        let open = lspIndex(text, "<")
+        let paren = lspIndex(text, "(")
+        if open < 0 || (paren >= 0 && paren < open) { return parts }
+        let bytes = textBytes(text)
+        var start = open + 1
+        var i = start
+        var depth = 1
+        while i < bytes.len() {
+            if bytes[i] == 60 { depth = depth + 1 }
+            if bytes[i] == 62 { depth = depth - 1 }
+            if depth == 0 || (depth == 1 && bytes[i] == 44) {
+                parts.push(lspTrim(lspPart(bytes, start, i)))
+                if depth == 0 { return parts }
+                start = i + 1
+            }
+            i = i + 1
+        }
+        return []
+    }
+
+    public method bind(declaration: string, instance: string): unit {
+        let keys = arguments(declaration)
+        let args = arguments(instance)
+        var i = 0
+        while i < keys.len() {
+            var key = keys[i]
+            let colon = lspIndex(key, ":")
+            if colon >= 0 { key = lspTrim(lspSlice(key, 0, colon)) }
+            names.push(key)
+            if args.len() == keys.len() { values.push(args[i]) }
+            else { values.push(key) }
+            i = i + 1
+        }
+    }
+
+    public method render(detail: string): string {
+        if names.len() == 0 { return detail }
+        let bytes = textBytes(detail)
+        var cursor = lspIndex(detail, "(")
+        if cursor < 0 { cursor = lspIndex(detail, ":") }
+        if cursor < 0 { return detail }
+        var result = ""
+        var last = 0
+        var inType = false
+        var depth = 0
+        while cursor < bytes.len() {
+            let b = bytes[cursor]
+            if b == 58 { inType = true }
+            if b == 60 { depth = depth + 1 }
+            if b == 62 { depth = depth - 1 }
+            if b == 41 || (b == 44 && depth == 0) || b == 61 { inType = false }
+            if inType && lspLetterByte(b) {
+                let first = cursor
+                cursor = cursor + 1
+                while cursor < bytes.len() && lspIdentByte(bytes[cursor]) { cursor = cursor + 1 }
+                let key = lspPart(bytes, first, cursor)
+                var i = names.len() - 1
+                while i >= 0 {
+                    if names[i] == key {
+                        result = result + lspPart(bytes, last, first) + values[i]
+                        last = cursor
+                        break
+                    }
+                    i = i - 1
+                }
+            } else { cursor = cursor + 1 }
+        }
+        return result + lspPart(bytes, last, bytes.len())
     }
 }

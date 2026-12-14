@@ -1,0 +1,320 @@
+package mois.lsp
+
+class CompletionOwner {
+    public var symbols: Symbol[] = []
+    public var index: int = -1
+    public var external: bool = false
+    public var importPath: string = ""
+    public var members: int[] = []
+}
+
+func lspOwnerAt(rows: CompletionOwner[], index: int): CompletionOwner { return rows[index] }
+
+class CompletionPath {
+    public var label: string = ""
+    public var instance: string = ""
+    public var owner: int = -1
+    public var depth: int = 0
+    public var calls: int = 0
+    public var ancestors: string = "/"
+}
+
+func lspPathAt(rows: CompletionPath[], index: int): CompletionPath { return rows[index] }
+
+// FIFO traversal. Each path owns its visited declarations, so two variables
+// of the same type can independently reach the same field.
+class DeepCompletion {
+    private var queue: CompletionPath[] = []
+    private var best: CompletionItem[] = []
+    private var examined: int = 0
+    private var contextOwner: int = -1
+    private var names: string[] = []
+    private var owners: CompletionOwner[] = []
+
+    // Lower numbers win. Equal priority is ambiguous, never first-opened.
+    public static method priority(facts: FileFacts, entry: Document, name: string, library: bool): int {
+        let pkg = entry.facts.packageName
+        if pkg == facts.packageName { return 1 }
+        var rank = 5
+        if library { rank = 4 }
+        var i = 0
+        while i < facts.imports.len() {
+            let path = facts.imports[i].path
+            if path == pkg + "." + name || (library && path == entry.path && path != pkg) { return 2 }
+            if path == pkg { rank = 3 }
+            i = i + 1
+        }
+        return rank
+    }
+
+    // Return a document index, -1 for no visible type or -2 for ambiguity.
+    public static method preferred(facts: FileFacts, name: string, documents: Document[], modules: Document[]): int {
+        let query = Query()
+        var selected = -1
+        var bestRank = 5
+        var j = 0
+        while j < documents.len() + modules.len() {
+            let candidate = j
+            let library = candidate >= documents.len()
+            var entry = Document()
+            if library { entry = lspDocumentAt(modules, candidate - documents.len()) }
+            else { entry = lspDocumentAt(documents, candidate) }
+            j = j + 1
+            let top = query.findTop(entry.facts, name)
+            if top < 0 || entry.facts.symbols[top].isPrivate || entry.facts.symbols[top].kind == 1 { continue }
+            if Library.internal(entry.facts.packageName) { continue }
+            let rank = DeepCompletion.priority(facts, entry, name, library)
+            if rank < bestRank { selected = candidate; bestRank = rank }
+            else if rank == bestRank && rank < 5 { selected = -2 }
+        }
+        return selected
+    }
+
+    private method resolve(facts: FileFacts, instance: string, documents: Document[], modules: Document[]): int {
+        var name = instance
+        let angle = lspIndex(name, "<")
+        if angle >= 0 { name = lspTrim(lspSlice(name, 0, angle)) }
+        if name == "" { return -1 }
+        var i = 0
+        while i < names.len() {
+            if names[i] == name {
+                if owners[i].index < 0 { return -1 }
+                return i
+            }
+            i = i + 1
+        }
+        let query = Query()
+        let found = CompletionOwner()
+        found.index = query.findTop(facts, name)
+        if found.index >= 0 { found.symbols = facts.symbols }
+        else {
+            let selected = DeepCompletion.preferred(facts, name, documents, modules)
+            if selected >= 0 {
+                var chosen = Document()
+                if selected >= documents.len() {
+                    chosen = lspDocumentAt(modules, selected - documents.len())
+                    Library.loadMembers(chosen)
+                } else { chosen = lspDocumentAt(documents, selected) }
+                if DeepCompletion.priority(facts, chosen, name, selected >= documents.len()) == 4 { found.importPath = chosen.path }
+                found.index = query.findTop(chosen.facts, name)
+                found.symbols = chosen.facts.symbols
+                found.external = true
+            }
+        }
+        if found.index >= 0 && found.symbols[found.index].kind == 1 { found.index = -1 }
+        if found.index >= 0 {
+            var j = 0
+            while j < found.symbols.len() {
+                if found.symbols[j].owner == found.index { found.members.push(j) }
+                j = j + 1
+            }
+        }
+        names.push(name)
+        owners.push(found)
+        if found.index < 0 { return -1 }
+        return i
+    }
+
+    private method add(facts: FileFacts, instance: string, label: string, depth: int, calls: int, ancestors: string, documents: Document[], modules: Document[]): unit {
+        let owner = resolve(facts, instance, documents, modules)
+        if owner < 0 { return }
+        let path = CompletionPath()
+        path.owner = owner
+        path.instance = instance
+        path.label = label
+        path.depth = depth
+        path.calls = calls
+        path.ancestors = ancestors
+        queue.push(path)
+    }
+
+    private method accessible(s: Symbol, external: bool, throughType: bool): bool {
+        if s.isConstructor || s.name == "_" { return false }
+        if s.isPrivate && (external || s.owner != contextOwner) { return false }
+        if throughType { return s.kind == 9 || (s.kind == 4 && s.isStatic) }
+        return s.kind == 3 || (s.kind == 4 && s.isStatic == false)
+    }
+
+    public method staticMembers(facts: FileFacts, request: Completion, name: string, items: CompletionItem[], documents: Document[], modules: Document[]): unit {
+        let query = Query()
+        var i = facts.locals.len() - 1
+        while i >= 0 {
+            if facts.locals[i].name == name && query.available(facts, facts.locals[i], request.start) { return }
+            i = i - 1
+        }
+        contextOwner = facts.enclosingOwner(request.start)
+        let owner = resolve(facts, name, documents, modules)
+        if owner < 0 { return }
+        let target = lspOwnerAt(owners, owner)
+        i = 0
+        while i < target.members.len() {
+            let s = lspSymbolAt(target.symbols, target.members[i])
+            i = i + 1
+            if accessible(s, target.external, true) == false { continue }
+            let group = query.score(s.name, request.prefix)
+            if group > 0 && query.hasItem(items, s.name) == false {
+                let item = query.itemFor(s, group)
+                item.importPath = target.importPath
+                items.push(item)
+            }
+        }
+    }
+
+    private method nullary(s: Symbol): bool {
+        let open = lspIndex(s.detail, "(")
+        if open < 0 || lspIndex(lspSlice(s.detail, 0, open), "<") >= 0 { return false }
+        let close = lspIndex(s.detail, ")")
+        return close > open && lspTrim(lspSlice(s.detail, open + 1, close)) == ""
+    }
+
+    // Lexical fallback when compiler inference cannot resolve the chain. Its components are never
+    // reinserted or charged to the three synthesized results.
+    public method selector(facts: FileFacts, dot: int, offset: int, documents: Document[], modules: Document[]): string {
+        let query = Query()
+        contextOwner = facts.enclosingOwner(offset)
+        var cursor = dot - 1
+        var parts: string[] = []
+        var invoked: bool[] = []
+        while cursor >= 0 && parts.len() < 32 {
+            let call = facts.tokens[cursor].kind == 18
+            if call {
+                if cursor < 2 || facts.tokens[cursor - 1].kind != 17 { return "" }
+                cursor = cursor - 2
+            }
+            if facts.tokens[cursor].kind != 1 { return "" }
+            parts.push(facts.tokenText(facts.tokens[cursor]))
+            invoked.push(call)
+            if cursor == 0 || facts.tokens[cursor - 1].kind != 26 { break }
+            cursor = cursor - 2
+        }
+        var i = parts.len() - 1
+        if i < 0 { return "" }
+        let root = parts[i]
+        var ty = query.receiverType(facts, root, offset)
+        if root == "this" && facts.instanceAt(offset) >= 0 { ty = facts.symbols[contextOwner].name }
+        if invoked[i] {
+            let fn = query.findTop(facts, root)
+            if fn < 0 || nullary(facts.symbols[fn]) == false { return "" }
+            ty = Completion.resultType(facts.symbols[fn].detail)
+        }
+        i = i - 1
+        while i >= 0 {
+            let owner = resolve(facts, ty, documents, modules)
+            if owner < 0 { return "" }
+            let target = lspOwnerAt(owners, owner)
+            var j = 0
+            var next = ""
+            while j < target.members.len() {
+                let s = lspSymbolAt(target.symbols, target.members[j])
+                if s.name == parts[i] && accessible(s, target.external, false) && ((s.kind == 3 && invoked[i] == false) || (invoked[i] && nullary(s))) {
+                    next = Completion.resultType(query.memberDetail(target.symbols[target.index].detail, ty, s.detail, ""))
+                    break
+                }
+                j = j + 1
+            }
+            ty = next
+            i = i - 1
+        }
+        return ty
+    }
+
+    private method consider(item: CompletionItem): unit {
+        var i = 0
+        while i < best.len() {
+            if best[i].label == item.label { return }
+            i = i + 1
+        }
+        if best.len() < 3 { best.push(item); return }
+        var worst = 0
+        i = 1
+        while i < best.len() {
+            if Completion.better(best[worst], best[i]) { worst = i }
+            i = i + 1
+        }
+        if Completion.better(item, best[worst]) { best[worst] = item }
+    }
+
+    private method roots(facts: FileFacts, request: Completion, documents: Document[], modules: Document[]): unit {
+        let query = Query()
+        var seen = "/"
+        var i = facts.locals.len() - 1
+        while i >= 0 && queue.len() < 128 {
+            let local = lspLocalAt(facts.locals, i)
+            if query.available(facts, local, request.start) && lspContains(seen, "/" + local.name + "/") == false {
+                seen = seen + local.name + "/"
+                var ty = local.displayType
+                if ty == "" { ty = local.typeName }
+                add(facts, ty, local.name + ".", 1, 0, "/", documents, modules)
+            }
+            i = i - 1
+        }
+        if facts.instanceAt(request.start) >= 0 { add(facts, facts.symbols[contextOwner].name, "this.", 1, 0, "/", documents, modules) }
+        i = 0
+        while i < facts.symbols.len() && queue.len() < 128 {
+            let s = lspSymbolAt(facts.symbols, i)
+            if s.kind == 1 && s.owner < 0 && s.name != "_" && nullary(s) && lspContains(seen, "/" + s.name + "/") == false {
+                add(facts, Completion.resultType(s.detail), s.name + "().", 1, 1, "/", documents, modules)
+            }
+            i = i + 1
+        }
+        if queue.len() >= 128 { request.truncated = true }
+    }
+
+    public method search(facts: FileFacts, request: Completion, items: CompletionItem[], member: bool, instance: string, documents: Document[], modules: Document[]): unit {
+        let query = Query()
+        contextOwner = facts.enclosingOwner(request.start)
+        let expand = request.prefix != "" || (request.expected != "" && request.expected != "unit")
+        if member { add(facts, instance, "", 0, 0, "/", documents, modules) }
+        else if expand { roots(facts, request, documents, modules) }
+        var cursor = 0
+        while cursor < queue.len() {
+            let path = lspPathAt(queue, cursor)
+            cursor = cursor + 1
+            let target = lspOwnerAt(owners, path.owner)
+            if path.depth > 0 && target.importPath != "" { continue }
+            var i = 0
+            while i < target.members.len() {
+                if path.depth > 0 && examined >= 512 { request.truncated = true; break }
+                let s = lspSymbolAt(target.symbols, target.members[i])
+                let key = lspInt(path.owner) + ":" + lspInt(i) + "/"
+                i = i + 1
+                if path.depth > 0 { examined = examined + 1 }
+                if accessible(s, target.external, false) == false || s.name == "_" || lspContains(path.ancestors, "/" + key) { continue }
+                let label = path.label + s.name
+                let detail = query.memberDetail(target.symbols[target.index].detail, path.instance, s.detail, "")
+                var group = query.score(s.name, request.prefix)
+                if group == 0 && path.depth > 0 { group = query.score(label, request.prefix) }
+                if group > 0 {
+                    let item = query.itemFor(s, group)
+                    item.detail = detail
+                    item.depth = path.depth
+                    item.calls = path.calls
+                    item.label = label
+                    if path.depth == 0 {
+                        item.importPath = target.importPath
+                        if query.hasItem(items, item.label) == false { items.push(item) }
+                    }
+                    else if request.prefix != "" || request.matches(item) {
+                        if query.score(s.name, request.prefix) > 0 { item.filter = s.name }
+                        request.rank(item)
+                        consider(item)
+                    }
+                }
+                if expand && target.importPath == "" && path.depth < 3 && (s.kind == 3 || nullary(s)) {
+                    // Reserve the last 15 percent for queued candidates.
+                    if examined >= 435 || queue.len() >= 512 { request.truncated = true; continue }
+                    var suffix = "."
+                    var calls = path.calls
+                    if s.kind == 4 { suffix = "()."; calls = calls + 1 }
+                    add(facts, Completion.resultType(detail), label + suffix, path.depth + 1, calls, path.ancestors + key, documents, modules)
+                }
+            }
+            if examined >= 512 {
+                if cursor < queue.len() { request.truncated = true }
+                break
+            }
+        }
+        var i = 0
+        while i < best.len() { items.push(best[i]); i = i + 1 }
+    }
+}

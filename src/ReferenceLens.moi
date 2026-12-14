@@ -1,0 +1,91 @@
+package mois.lsp
+
+// The list contains only declaration identities. Resolve uses the same bound
+// targets as document highlights, without matching names in unrelated scopes.
+class ReferenceLens {
+    public static method list(document: Document): string {
+        let writer = JsonWriter()
+        writer.beginArray()
+        var i = 0
+        while i < document.facts.symbols.len() {
+            let symbol = lspSymbolAt(document.facts.symbols, i)
+            if symbol.kind == 1 || symbol.kind == 4 {
+                writer.beginObject()
+                writer.key("range")
+                Protocol.writeRange(writer, document.facts, symbol.start, symbol.start + symbol.length)
+                writer.key("data")
+                ReferenceLens.identity(writer, document, i)
+                writer.endObject()
+            }
+            i = i + 1
+        }
+        writer.endArray()
+        return writer.text()
+    }
+
+    private static method identity(writer: JsonWriter, document: Document, index: int): unit {
+        writer.beginObject()
+        writer.key("textDocument")
+        writer.beginObject()
+        writer.keyString("uri", document.uri)
+        writer.endObject()
+        writer.keyInt("version", document.version)
+        writer.keyInt("index", index)
+        writer.keyString("name", document.facts.symbols[index].name)
+        writer.endObject()
+    }
+
+    public static method resolve(id: JsonValue, document: Document, data: JsonValue, show: bool): unit {
+        let index = data.find("index").number
+        if data.find("index").kind != 2 || data.find("version").kind != 2 {
+            Frames.write(Protocol.error(id, -32602, "Missing reference lens data"))
+            return
+        }
+        if document.opened == false || document.version != data.find("version").number || index < 0 || index >= document.facts.symbols.len() || data.find("name").text != document.facts.symbols[index].name {
+            Frames.write(Protocol.error(id, -32801, "Document changed. Refresh reference lenses."))
+            return
+        }
+        let symbol = lspSymbolAt(document.facts.symbols, index)
+        var count = 0
+        var lines = ""
+        var i = 0
+        while i < document.facts.uses.len() {
+            let use = lspIdentUseAt(document.facts.uses, i)
+            if use.targetKind == 1 && use.targetIndex == index {
+                count = count + 1
+                if show && count <= 20 {
+                    let line = lspLine(document.facts, use.start)
+                    lines = lines + " " + lspInt(line + 1)
+                }
+            }
+            i = i + 1
+        }
+        var title = lspInt(count) + " references in file"
+        if count == 1 { title = "1 reference in file" }
+        let writer = JsonWriter()
+        writer.beginObject()
+        if show {
+            if count > 20 { lines = lines + " …" }
+            if count > 0 { lines = " (lines" + lines + ")" }
+            writer.keyInt("type", 3)
+            writer.keyString("message", symbol.name + " — " + title + lines)
+            writer.endObject()
+            Frames.write(Protocol.notify("window/showMessage", writer.text()))
+            Frames.write(Protocol.respond(id, "null"))
+            return
+        }
+        writer.key("range")
+        Protocol.writeRange(writer, document.facts, symbol.start, symbol.start + symbol.length)
+        writer.key("command")
+        writer.beginObject()
+        writer.keyString("title", title)
+        writer.keyString("command", "mois.showReferences")
+        writer.key("arguments")
+        writer.beginArray()
+        ReferenceLens.identity(writer, document, index)
+        writer.endArray()
+        writer.endObject()
+        writer.endObject()
+        Frames.write(Protocol.respond(id, writer.text()))
+    }
+}

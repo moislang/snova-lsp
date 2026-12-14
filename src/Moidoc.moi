@@ -1,0 +1,69 @@
+package mois.lsp
+
+// Moidoc uses the documentation spans emitted by the Moi lexer. A blank
+// parameter selects the complete document, otherwise only its @param entry.
+class Moidoc {
+    public static method render(raw: string, parameter: string): string {
+        if raw == "" { return "" }
+        var body = lspTrim(raw)
+        if lspStarts(body, "/**") && lspEnds(body, "*/") {
+            body = lspSlice(body, 3, lspSize(body) - 2)
+        }
+        let lines = TextCodec.split(body, "\n")
+        var result = ""
+        var example = false
+        var selected = false
+        var i = 0
+        while i < lines.len() {
+            var line = lspTrim(lines[i])
+            i = i + 1
+            if lspStarts(line, "///") { line = lspTrim(lspSlice(line, 3, lspSize(line))) }
+            else if lspStarts(line, "*") { line = lspTrim(lspSlice(line, 1, lspSize(line))) }
+            if lspStarts(line, "@") {
+                if example { result = result + "\n```"; example = false }
+                selected = false
+                var split = lspIndex(line, " ")
+                if split < 0 { split = lspSize(line) }
+                let tag = lspSlice(line, 1, split)
+                let text = lspTrim(lspSlice(line, split + 1, lspSize(line)))
+                if tag == "param" || tag == "throws" {
+                    var space = lspIndex(text, " ")
+                    if space < 0 { space = lspSize(text) }
+                    let name = lspSlice(text, 0, space)
+                    let desc = lspTrim(lspSlice(text, space + 1, lspSize(text)))
+                    selected = tag == "param" && name == parameter
+                    if parameter != "" { line = desc }
+                    else {
+                        var title = "Parameter"
+                        if tag == "throws" { title = "Throws" }
+                        line = "**" + title + "** `" + name + "` — " + desc
+                    }
+                } else if tag == "return" || tag == "returns" { line = "**Returns** " + text }
+                else if tag == "deprecated" { line = "**Deprecated** " + text }
+                else if tag == "see" { line = "**See also** " + text }
+                else if tag == "example" && parameter == "" {
+                    line = "**Example**\n\n```mois"
+                    if text != "" { line = line + "\n" + text }
+                    example = true
+                }
+                if result != "" && parameter == "" { result = result + "\n" }
+            }
+            if parameter == "" || selected {
+                if result != "" { result = result + "\n" }
+                result = result + line
+            }
+        }
+        if example { result = result + "\n```" }
+        return lspTrim(result)
+    }
+
+    public static method write(writer: JsonWriter, raw: string, parameter: string): unit {
+        let text = Moidoc.render(raw, parameter)
+        if text == "" { return }
+        writer.key("documentation")
+        writer.beginObject()
+        writer.keyString("kind", "markdown")
+        writer.keyString("value", text)
+        writer.endObject()
+    }
+}

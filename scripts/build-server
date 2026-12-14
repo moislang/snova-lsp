@@ -27,6 +27,8 @@ awk '/let text = Host.readFile\(path\)/ {
 } {print} END {if (changes != 1) exit 1}' "$compiler/bootstrap/runtime/Host.moi" > "$stage/bootstrap/runtime/Host.moi"
 {
     echo 'package mois.lsp'
+    echo 'import builtin.io.console'
+    echo 'import builtin.runtime'
     while IFS='|' read -r source role third fourth; do
         if [ "$third" = native ] || [ "$fourth" = native ]; then
             # Link the analysis pipeline only. No compiler driver, CLI, VM
@@ -40,6 +42,15 @@ awk '/let text = Host.readFile\(path\)/ {
         fi
     done < "$compiler/bootstrap/compiler-modules.list"
     sed '/^package /d; /^import /d' src/*.moi
+    (
+        cd "$compiler/bootstrap"
+        find library builtin -type f -name '*.moi' | LC_ALL=C sort > "$stage/library.list"
+        # Compiler sources above are linked privately, never exported to applications.
+        set --
+        while IFS= read -r file; do set -- "$@" "$file"; done < "$stage/library.list"
+        test "$#" -gt 0
+        awk -f "$root/scripts/library-index.awk" "$@"
+    )
 } > "$stage/server.moi"
 cd "$stage"
 "$tool" server.moi server.s native

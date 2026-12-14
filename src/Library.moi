@@ -1,0 +1,186 @@
+package mois.lsp
+
+// Library declarations are immutable and separate from editable documents.
+// They have no file URI on machines without the toolchain sources.
+class Library {
+    public static method load(modules: Document[]): unit {
+        if modules.len() > 0 { return }
+        lspLibraryIndex(modules)
+        // These two intrinsic namespaces have no .moi declaration files.
+        Library.register(modules, "builtin.io.console", "builtin.io.console", "5Console ", "class Console {\npublic static method readln(): string {}\npublic static method print(text: string): unit {}\npublic static method println(text: string): unit {}\npublic static method printline(text: string): unit {}\n}")
+        Library.register(modules, "builtin.runtime", "builtin.runtime", "5Runtime ", "class Runtime {\npublic static method argumentCount(): int {}\npublic static method argument(index: int): string {}\npublic static method environment(name: string): string {}\npublic static method readText(path: string): string {}\npublic static method writeText(path: string, text: string): bool {}\npublic static method fileExists(path: string): bool {}\n}")
+    }
+
+    // Each compact entry is a one-digit Symbol kind followed by a name.
+    // Parse member signatures lazily, only for the requested receiver.
+    public static method register(modules: Document[], pkg: string, path: string, exports: string, headers: string): unit {
+        let entry = Document()
+        entry.path = path
+        entry.facts.packageName = pkg
+        entry.facts.source = headers
+        let bytes = textBytes(exports)
+        var i = 0
+        while i < bytes.len() {
+            let symbol = Symbol()
+            symbol.kind = bytes[i] - 48
+            i = i + 1
+            let start = i
+            while i < bytes.len() && bytes[i] != 32 { i = i + 1 }
+            symbol.name = lspPart(bytes, start, i)
+            entry.facts.symbols.push(symbol)
+            i = i + 1
+        }
+        modules.push(entry)
+    }
+
+    public static method internal(path: string): bool {
+        return path == "mois.compiler" || lspStarts(path, "mois.compiler.")
+    }
+
+    public static method loadMembers(entry: Document): unit {
+        if entry.facts.bytes.len() == 0 {
+            let pkg = entry.facts.packageName
+            let parsed = analyzeText(entry.facts.source)
+            parsed.packageName = pkg
+            entry.facts = parsed
+        }
+    }
+
+    public static method referenced(facts: FileFacts, entry: Document): bool {
+        var i = 0
+        while i < entry.facts.symbols.len() {
+            let symbol = lspSymbolAt(entry.facts.symbols, i)
+            if symbol.owner < 0 {
+                var j = 0
+                while j < facts.uses.len() {
+                    if facts.uses[j].targetKind == 0 && facts.uses[j].name == symbol.name { return true }
+                    j = j + 1
+                }
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    public static method available(facts: FileFacts, entry: Document): bool {
+        if facts.packageName == entry.facts.packageName { return true }
+        var i = 0
+        while i < facts.imports.len() {
+            let path = facts.imports[i].path
+            if path == entry.path || path == entry.facts.packageName { return true }
+            i = i + 1
+        }
+        return false
+    }
+
+    public static method suggest(modules: Document[], facts: FileFacts, prefix: string, items: CompletionItem[]): unit {
+        let query = Query()
+        var i = 0
+        let needle = textBytes(lspLower(prefix))
+        while i < modules.len() && items.len() < 200 {
+            let entry = lspDocumentAt(modules, i)
+            let available = Library.available(facts, entry)
+            var j = 0
+            while j < entry.facts.symbols.len() && items.len() < 200 {
+                let symbol = lspSymbolAt(entry.facts.symbols, j)
+                j = j + 1
+                if symbol.owner >= 0 { continue }
+                // Keep broad requests useful even in packages with hundreds of functions.
+                if needle.len() == 0 && symbol.kind == 1 && available == false { continue }
+                let score = Query.matchName(symbol.name, needle)
+                if score == 0 || (score == 2 && needle.len() < 2 && available == false) { continue }
+                if query.hasItem(items, symbol.name) || query.findTop(facts, symbol.name) >= 0 { continue }
+                let item = query.itemFor(symbol, score)
+                item.detail = entry.path
+                if available == false { item.importPath = entry.path }
+                items.push(item)
+            }
+            i = i + 1
+        }
+    }
+
+    public static method importItems(modules: Document[], writer: JsonWriter, facts: FileFacts, offset: int): bool {
+        let start = facts.lineStarts[facts.lineIndex(offset)]
+        let line = lspTrim(lspPart(facts.bytes, start, offset))
+        if lspStarts(line, "import ") == false && lspStarts(line, "import\t") == false && line != "import" { return false }
+        let prefix = lspTrim(lspSlice(line, 6, lspSize(line)))
+        let from = offset - lspSize(prefix)
+        if line == "import" && lspByte(facts.bytes, offset - 1) == "t" { return false }
+        var end = offset
+        while end < facts.bytes.len() && (facts.bytes[end] == 46 || TextCodec.isIdentCont(lspByte(facts.bytes, end))) { end = end + 1 }
+        var i = 0
+        let needle = lspLower(prefix)
+        var emitted: string[] = []
+        while i < modules.len() {
+            let entry = lspDocumentAt(modules, i)
+            let path = entry.path
+            if lspStarts(lspLower(path), needle) && Library.available(facts, entry) == false {
+                var j = 0
+                while j < emitted.len() && emitted[j] != path { j = j + 1 }
+                if j < emitted.len() {
+                    i = i + 1
+                    continue
+                }
+                emitted.push(path)
+                writer.beginObject()
+                writer.keyString("label", path)
+                writer.keyInt("kind", 9)
+                writer.key("textEdit")
+                writer.beginObject()
+                writer.key("range")
+                Protocol.writeRange(writer, facts, from, end)
+                writer.keyString("newText", path)
+                writer.endObject()
+                writer.endObject()
+            }
+            i = i + 1
+        }
+        return true
+    }
+}
+
+// Include signatures only for referenced sibling and imported types. Keeping the original
+// buffer first preserves the byte offsets of all editor positions.
+func lspTypeHeaders(origin: FileFacts, other: FileFacts, documents: Document[], docIndex: int): string {
+    var text = ""
+    var i = 0
+    while i < other.symbols.len() {
+        let symbol = lspSymbolAt(other.symbols, i)
+        if symbol.owner < 0 && symbol.isPrivate == false && (symbol.kind == 1 || symbol.kind == 5 || symbol.kind == 2 || symbol.kind == 6 || symbol.kind == 8) {
+            var j = 0
+            while j < origin.uses.len() {
+                if origin.uses[j].name == symbol.name && origin.uses[j].targetKind == 0 {
+                    if symbol.kind != 1 && DeepCompletion.preferred(origin, symbol.name, documents, []) != docIndex { break }
+                    if symbol.kind == 1 {
+                        if origin.packageName != other.packageName { break }
+                        text = text + "\n" + symbol.detail + " {}\n"
+                        break
+                    }
+                    text = text + "\n" + symbol.detail + " {\n"
+                    var k = 0
+                    while k < other.symbols.len() {
+                        if other.symbols[k].owner != i { k = k + 1; continue }
+                        let member = lspSymbolAt(other.symbols, k)
+                        if member.isPrivate == false && member.kind == 4 {
+                            var modifier = "public "
+                            if member.isStatic { modifier = "public static " }
+                            if symbol.kind == 6 || symbol.kind == 8 { text = text + member.detail + "\n" }
+                            else { text = text + modifier + member.detail + " {}\n" }
+                        }
+                        if member.isPrivate == false && member.kind == 3 && member.typeName != "" {
+                            var fieldType = Completion.resultType(member.detail)
+                            if fieldType == "" { fieldType = member.typeName }
+                            text = text + "public var " + member.name + ": " + fieldType + "\n"
+                        }
+                        k = k + 1
+                    }
+                    text = text + "}\n"
+                    break
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    return text
+}

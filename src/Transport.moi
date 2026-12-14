@@ -8,7 +8,7 @@ class Inbox {
 
     private method nextByte(): int {
         if cursor >= chunk.len() {
-            chunk = read_bytes("/dev/stdin")
+            chunk = readBytes("/dev/stdin")
             cursor = 0
             if chunk.len() == 0 { return -1 }
         }

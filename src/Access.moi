@@ -23,3 +23,6 @@ func lspOffset(facts: FileFacts, line: int, character: int): int {
     return facts.offsetAt(line, character)
 }
 func lspFind(value: JsonValue, key: string): JsonValue { return value.find(key) }
+func lspLine(facts: FileFacts, offset: int): int { return facts.positionLine(offset) }
+func lspInstanceAt(facts: FileFacts, offset: int): int { return facts.instanceAt(offset) }
+func lspSnapshot(document: Document): FileFacts { return document.facts }

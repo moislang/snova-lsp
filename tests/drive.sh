@@ -119,7 +119,7 @@ init = request("initialize", {
     "initializationOptions": {"padding": "x" * 17000},
     "processId": None,
     "rootUri": "file://" + root,
-    "capabilities": {},
+    "capabilities": {"textDocument": {"completion": {"completionItem": {"snippetSupport": True, "labelDetailsSupport": True}}}},
 })
 caps = init.get("result", {}).get("capabilities", {})
 check("initialize", caps.get("hoverProvider") is True and caps.get("definitionProvider") is True)
@@ -196,7 +196,7 @@ check("UTF-16 definition", at("definition", use)["range"]["start"] == inner)
 check("doc hover", "Read the outer variable" in at("hover", position(nested, "main"))["contents"]["value"])
 inside = [item["label"] for item in at("completion", use)["items"]]
 outside = [item["label"] for item in at("completion", position(nested, "return value"))["items"]]
-check("completion shadowing", inside.count("value") == 1 and "copy" in inside)
+check("completion shadowing", inside.count("value") == 1 and "text" in inside and "copy" not in inside)
 check("completion scope exit", outside.count("value") == 1 and "copy" not in outside and "text" not in outside)
 refs = at("references", inner, context={"includeDeclaration": False})
 check("shadowed references", [r["range"]["start"] for r in refs] == [use])
@@ -223,12 +223,23 @@ check("UTF-16 token", (6, 19, 9) in spans)
 
 # Compare actual LSP navigation to the self-hosted compiler's checked-in snapshot.
 if os.environ.get("MOIL_FIXTURES"):
+    # A nested empty object or array must consume only its own delimiter.
+    # Include the request ID last, as some clients do, even on cache hits.
+    for empty in ({}, []):
+        send({"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full",
+              "params": {"textDocument": {"uri": uri}, "extra": {"empty": empty}},
+              "id": 'cached-"id"'})
+        cached = read_message()
+        check("cached tokens and trailing ID " + str(empty),
+              cached.get("id") == 'cached-"id"' and cached["result"]["data"] == tokens)
     fixtures = os.environ["MOIL_FIXTURES"]
     with open(os.path.join(fixtures, "AnalysisNamesSource.moi"), encoding="utf-8") as f:
         fixture = f.read()
     with open(os.path.join(fixtures, "expected/AnalysisNamesSource.schema4.json")) as f:
         expected = json.load(f)
     check("compiler fixture accepted", change(5, fixture) == [])
+    refreshed = request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})
+    check("semantic cache invalidated after edit", refreshed["result"]["data"] != tokens)
     def from_byte(offset):
         prefix = fixture.encode()[:offset].decode()
         return {"line": prefix.count("\n"),
@@ -279,6 +290,635 @@ func main(): int {
     caret = span(incomplete, "p.")["end"]
     check("missing identifier preserves caret", errors and errors[0]["code"] == 2001 and
           errors[0]["range"] == {"start": caret, "end": caret})
+
+    def complete_after(text, needle):
+        loc = span(text, needle)["end"]
+        return {it["label"]: it for it in at("completion", loc)["items"]}
+
+    def fixes(text, name):
+        return at("codeAction", position(text, name), range=span(text, name),
+                  context={"diagnostics": []})
+
+    path = "moilang.library.collections.map.IntMap"
+    demo = """package demo
+func main(): int {
+    let table = IntMap()
+    table.initialize(3)
+    return table.count()
+}
+"""
+    change(10, demo)
+    options = complete_after(demo, "IntM")
+    item = options.get("IntMap", {})
+    edits = item.get("additionalTextEdits", [])
+    check("library class auto-import", item.get("kind") == 7 and len(edits) == 1 and
+          edits[0]["newText"].strip() == "import " + path)
+    actions = fixes(demo, "IntMap")
+    check("library quick fix", len(actions) == 1 and actions[0]["edit"]["changes"][uri] == edits)
+    imported = demo.replace("package demo", "package demo\nimport " + path)
+    errors = change(11, imported)
+    check("imported library diagnostics", not errors)
+    check("library member", "initialize" in complete_after(imported, "table.in"))
+    check("hide private methods", "bucketIndex" not in complete_after(imported, "table."))
+    check("no duplicate import", not fixes(imported, "IntMap()") and
+          "additionalTextEdits" not in complete_after(imported, "let table = IntM")["IntMap"])
+    partial = "package demo\nimport moilang.library.collections.\n"
+    change(12, partial)
+    result = complete_after(partial, "collections.")
+    check("import path", result.get(path, {}).get("textEdit") == {
+        "range": span(partial, "moilang.library.collections."), "newText": path})
+    builtin = "package demo\nimport builtin.runtime\nfunc main(): int { return Runtime.argumentCount() }\n"
+    change(13, builtin)
+    runtime = complete_after(builtin, "Runtime.")
+    check("runtime intrinsic", "argumentCount" in runtime and "additionalTextEdits" not in runtime["argumentCount"])
+    change(14, "package demo\n// IntM")
+    check("skip comments", not complete_after("package demo\n// IntM", "IntM"))
+    missing = imported.replace("table.initialize", "table.unknown")
+    errors = change(15, missing)
+    check("unknown library member remains an error", len(errors) == 1 and
+          errors[0]["range"] == span(missing, "unknown"))
+    package_import = imported.replace(path, "moilang.library.collections.map")
+    change(16, package_import)
+    check("package import covers type", not fixes(package_import, "IntMap()") and
+          "additionalTextEdits" not in complete_after(package_import, "let table = IntM")["IntMap"])
+    windows = "package demo\r\nimport builtin.runtime // cli\r\nfunc main(): int { return Reg }\r\n"
+    change(17, windows)
+    regex_options = complete_after(windows, "return Reg")
+    for label in ("Regex", "RegexProgram"):
+        edits = regex_options[label].get("additionalTextEdits", [])
+        check("source file import for " + label, len(edits) == 1 and
+              edits[0]["newText"] == "import moilang.library.text.Regex\r\n" and
+              edits[0]["range"]["start"] == position(windows, "func main"))
+    pointer = "package demo\nfunc main(): int { return SoloP }\n"
+    change(18, pointer)
+    check("builtin type", complete_after(pointer, "SoloP")["SoloPointer"]["detail"] ==
+          "builtin.memory.pointer.SoloPointer")
+    local_type = "package demo\nclass IntMap {}\nfunc main(): int { let t = IntMap() return 0 }\n"
+    change(19, local_type)
+    check("local type wins", not fixes(local_type, "IntMap()") and
+          "additionalTextEdits" not in complete_after(local_type, "let t = IntM")["IntMap"])
+    # Opening a compiler source must not make it an import candidate.
+    internal = "file:///tmp/InternalTool.moi"
+    notify("textDocument/didOpen", {"textDocument": {
+        "uri": internal, "version": 1,
+        "text": "package mois.compiler.analysis\nclass AnalysisApi { public method analyze(): int { return 0 } }\n",
+    }})
+    read_message()
+    for version, label in enumerate(("AnalysisApi", "compileSource", "readSource", "CallingConvention", "CompilerState"), 20):
+        sample = "package demo\nfunc main(): int { return " + label + "() }\n"
+        change(version, sample)
+        check("hide internal " + label, label not in complete_after(sample, "return " + label[:5])
+              and not fixes(sample, label))
+    trait = "package demo\nfunc main(): int { return Readable() }\n"
+    change(25, trait)
+    suggestion = complete_after(trait, "Reada")["Readable"]
+    check("builtin trait", suggestion["kind"] == 8 and
+          fixes(trait, "Readable")[0]["edit"]["changes"][uri] == suggestion["additionalTextEdits"])
+    for version, hidden in enumerate(("mois.compiler", "mois.compiler.analysis",
+                                      "mois.compiler.analysis.AnalysisApi"), 26):
+        api = "package demo\nimport " + hidden + "\nfunc main(): int { return 0 }\n"
+        errors = change(version, api)
+        check("reserved import " + hidden, len(errors) == 1 and errors[0]["code"] == 4028 and
+              errors[0]["range"] == span(api, hidden) and "moilang.library" in errors[0]["message"])
+    partial = "package demo\nimport mois.compiler.ana\n"
+    change(29, partial)
+    check("hide compiler package paths", not complete_after(partial, "compiler.ana"))
+    use = api.replace("return 0", "let api = AnalysisApi()\n return api.analyze()")
+    change(30, use)
+    check("hide internal methods", "analyze" not in complete_after(use, "api."))
+    fuzzy = "package demo\nfunc main(): int { return InMp }\n"
+    change(31, fuzzy)
+    check("abbreviated public import", "IntMap" in complete_after(fuzzy, "InMp"))
+    call = "package demo\nfunc combine(): int { return 0 }\nfunc main(): int {\n    let count = 1\n    return co\n}\n"
+    change(32, call)
+    options = complete_after(call, "return co")
+    check("local before function", options["count"]["sortText"] < options["combine"]["sortText"])
+    check("function snippet", options["combine"].get("insertText") == "combine($0)" and
+          options["combine"].get("insertTextFormat") == 2)
+    parens = call.replace("return co", "return co()")
+    change(33, parens)
+    check("preserve existing parentheses", "insertText" not in complete_after(parens, "return co")["combine"])
+    scoped = call.replace("package demo", "package demo\nimport " + path).replace("return co", "return Int")
+    change(34, scoped)
+    options = complete_after(scoped, "return Int")
+    check("imported before new import", options["IntMap"]["sortText"] < options["IntSet"]["sortText"])
+    example = 'package com.aggitech\n\nfunc main() {\n    Console.printline("Olá!")\n}\n'
+    errors = change(35, example)
+    check("missing console import", len(errors) == 1 and errors[0]["code"] == 4025 and
+          errors[0]["range"] == span(example, "Console"))
+    quick = fixes(example, "Console")
+    edits = complete_after(example, "Cons")["Console"]["additionalTextEdits"]
+    check("console quick fix and auto-import agree", len(quick) == 1 and
+          quick[0]["edit"]["changes"][uri] == edits and len(edits) == 1 and
+          edits[0]["newText"] == "import builtin.io.console\n")
+    check("console method auto-import", complete_after(example, "Console.")["printline"]["additionalTextEdits"] == edits)
+    fixed = example.replace("\n\n", "\n" + edits[0]["newText"] + "\n")
+    check("console import clears diagnostic", change(36, fixed) == [] and not fixes(fixed, "Console"))
+    missing_runtime = "package demo\nfunc main(): int { return Runtime.argumentCount() }\n"
+    errors = change(37, missing_runtime)
+    check("Runtime needs its own import", len(errors) == 1 and errors[0]["code"] == 4026 and
+          errors[0]["range"] == span(missing_runtime, "Runtime"))
+    annotation = "package demo\nfunc read(input: IntMap): int { return 1 }\n"
+    errors = change(38, annotation)
+    check("missing type import", len(errors) == 1 and errors[0]["code"] == 4027 and
+          errors[0]["range"] == span(annotation, "IntMap") and len(fixes(annotation, "IntMap")) == 1)
+    check("imported type annotation", not change(39, annotation.replace("package demo",
+          "package demo\nimport moilang.library.collections.map.IntMap")))
+
+    model = "package com.aggitech.model\n\nclass User {\n    int id\n}"
+    errors = change(40, model)
+    check("field syntax diagnostic", len(errors) == 1 and errors[0]["code"] == 2001 and
+          errors[0]["range"] == span(model, "int id") and "id: int" in errors[0]["message"])
+    actions = fixes(model, "id")
+    check("field syntax edit", len(actions) == 1 and actions[0]["edit"]["changes"][uri] ==
+          [{"range": span(model,"int id"), "newText": "id: int"}])
+    check("respect action kind", not at("codeAction", position(model, "id"), range=span(model, "id"),
+          context={"diagnostics": [], "only": ["refactor"]}))
+    correct = model.replace("int id", "id: int")
+    check("model without routines", not change(41, correct))
+    options = complete_after(correct, "id: i")
+    check("type completion", "int" in options and "if" not in options and "import" not in options)
+    check("unclosed model", any(e["code"] == 2001 for e in change(42, correct[:-1])))
+    documented = """package demo
+/**
+ * Soma dois números.
+ * @param left Primeiro valor
+ * @param right Segundo valor
+ * @return A soma
+ * @example add(1, 2)
+ */
+public func add(left: int, right: int): int { return left + right }
+func main(): int { return add(1) }
+"""
+    errors = change(43, documented)
+    check("argument count", len(errors) == 1 and errors[0]["code"] == 4006 and
+          "expects 2 arguments, received 1" in errors[0]["message"] and
+          errors[0]["range"] == {**span(documented, "add(1)"), "end":position(documented, "(1) }")})
+    def moidoc(text):
+        return "Soma dois números" in text and "Primeiro valor" in text and "**Returns** A soma" in text and "/**" not in text
+    check("Moidoc hover", moidoc(at("hover", position(documented,"add(1)"))["contents"]["value"]))
+    check("Moidoc completion", moidoc(complete_after(documented, "return ad")["add"]["documentation"]["value"]))
+    sig = at("signatureHelp", span(documented, "return add(")["end"])["signatures"][0]
+    check("Moidoc signature", moidoc(sig["documentation"]["value"]) and
+          sig["parameters"][1]["documentation"]["value"] == "Segundo valor")
+    for v, args, count in [(44,"",0),(45,"add(1,2)",1),(46,"1,2,3",3)]:
+        errors = change(v, documented.replace("return add(1)", "return add("+args+")"))
+        check("arity "+args, len(errors) == 1 and "received "+str(count) in errors[0]["message"])
+
+    method = """package demo
+class Calculator {
+    /// Combina dois valores.
+    /// @param x Primeiro
+    /// @param y Segundo
+    public method sum(x: int, y: int): int { return x + y }
+}
+func main(): int {
+    let c = Calculator()
+    return c.sum(1)
+}
+"""
+    errors = change(47, method)
+    check("method arity excludes receiver", len(errors) == 1 and "expects 2 arguments, received 1" in errors[0]["message"])
+    sig = at("signatureHelp", span(method, "c.sum(")["end"])["signatures"][0]
+    check("line Moidoc", "Combina dois valores" in sig.get("documentation", {}).get("value","") and
+          sig["parameters"][0]["documentation"]["value"] == "Primeiro")
+    check("lens capability", caps["codeLensProvider"]["resolveProvider"])
+    lenses = request("textDocument/codeLens", {"textDocument":{"uri":uri}})["result"]
+    lens = next(x for x in lenses if x["data"]["name"] == "sum")
+    check("deferred reference lens", "command" not in lens and lens["range"] == span(method, "sum"))
+    command = request("codeLens/resolve", lens)["result"]["command"]
+    check("bound reference lens", command["title"] == "1 reference in file")
+    check("lens command", request("workspace/executeCommand", command).get("result", False) is None)
+    check("corrected method", change(48, method.replace("c.sum(1)", "c.sum(1, 2)")) == [])
+    check("reject stale lens", request("codeLens/resolve", lens)["error"]["code"] == -32801)
+
+    partial = documented.replace("return add(1) }", "return add(1, ")
+    change(49, partial)
+    sig = at("signatureHelp", span(partial, "return add(1, ")["end"])
+    check("Moidoc while typing", sig["activeParameter"] == 1 and
+          sig["signatures"][0]["parameters"][1]["documentation"]["value"] == "Segundo valor")
+    missing = model.replace("int id", "private var id int")
+    change(50, missing)
+    check("missing field colon", fixes(missing, "id")[0]["edit"]["changes"][uri][0]["newText"] == "id: int")
+    receiver = """package com.aggitech.model
+class User {
+    id: int64
+    public method new(id: int) {
+        this.id = id;
+    }
+}
+"""
+    check("this in instance method", not change(51, receiver.replace("new(id: int)", "new(id: int64)")))
+    setter = receiver.replace("new(id: int)", "setId(value: int64): unit").replace("this.id = id;", "id = value")
+    check("implicit field assignment", not change(52, setter))
+    positional = "package demo\nclass User { id: int64 }\nfunc main(): int { let user = User(42) return 0 }\n"
+    check("positional class constructor", not change(53, positional))
+    explicit = setter.replace("setId", "new") + "func main(): int { let this = User(42)\n this.new(7)\n return 0 }\n"
+    check("explicit this binding", not change(54, explicit))
+    check("new is an ordinary method", "new" in complete_after(explicit, "this."))
+    ctor = receiver.replace("method new(id: int)", "constructor(id: int64)") + "func main(): int { let user = User(42)\n return 0 }\n"
+    check("explicit constructor", not change(55, ctor))
+    members = complete_after(ctor, "this.")
+    check("implicit receiver members", "id" in members and "constructor" not in members)
+    field = span(ctor, "this.")["end"]
+    check("field shadowed by parameter", at("definition", field)["range"]["start"] == position(ctor,"id: int64"))
+    sig = at("signatureHelp", span(ctor, "User(")["end"])["signatures"][0]
+    check("constructor signature", sig["label"] == "User(id: int64)")
+    errors = change(56, ctor.replace("User(42)", "User()"))
+    check("constructor arity", any(d["code"] == 4006 and "expects 1 argument" in d["message"] for d in errors))
+    args = 'package demo\nimport builtin.runtime\nfunc main(): int { let t = Runtime.argument("type") return 0 }\n'
+    check("named argument", not change(57, args))
+    errors = change(58, args.replace('"type"', 'true'))
+    check("invalid runtime key", any(d["code"] == 4029 and "string key" in d["message"] for d in errors))
+    empty = "package com.aggitech.model\n\nclass User {\n   id: int64\n\n   public constructor() {\n\n   }\n}\n"
+    partial = empty.replace("constructor() {", "constructor")
+    errors = change(59, partial)
+    check("incomplete constructor is not a field", any("parameter list" in d["message"] for d in errors)
+          and not any("field 'constructor'" in d["message"] for d in errors))
+    check("constructor snippet", complete_after(partial, "public constructor").get("constructor", {}).get("insertText", "").startswith("constructor($1)"))
+    errors = change(60, empty.replace("constructor()", "constructor("))
+    check("constructor closing parenthesis", any("Expected ')'" in d["message"] for d in errors))
+    check("standalone empty constructor clears errors", not change(61, empty))
+    check("zero argument construction", not change(62, empty + "func main(): int { let user = User() return 0 }\n"))
+    check("constructor as field", not change(63, "package demo\nclass User { constructor: int }\n"))
+    generic = """package demo
+struct Pair<K, V> {
+    var key: K
+    var value: V
+}
+class Box<T> {
+    value: T
+    public constructor(value: T) { this.value = value }
+    public method get(): T { return this.value }
+    public method choose<U>(a: T, b: U): U { return b }
+}
+func select(pair: Pair<string, int>, other: int): int { return other }
+func main(): int {
+    let box = Box(Pair("id", 42))
+    let copy = identity<Box<Pair<string, int>>>(box)
+    let text = Box<string>("id")
+    let answer = text.choose<int>("id", 42)
+    let pair = copy.get()
+    return select(Pair<string, int>("id", 42), answer)
+}
+func identity<T>(value: T): T { return value }
+"""
+    check("nested inferred and explicit calls", not change(64, generic))
+    for needle in ["box =", "copy ="]:
+        hover = at("hover", position(generic, needle))
+        check("instantiated hover " + needle, "Box<Pair<string, int32>>" in hover["contents"]["value"])
+    check("members of inferred result", "get" in complete_after(generic, "copy."))
+    sig = at("signatureHelp", span(generic, 'Box<string>(')["end"])
+    check("generic constructor signature", sig["signatures"][0]["label"].startswith("Box<string>("))
+    sig = at("signatureHelp", span(generic, 'identity<Box<Pair<string, int>>>(')["end"])
+    check("nested generic signature", "identity<T>" in sig["signatures"][0]["label"])
+    sig = at("signatureHelp", span(generic, 'choose<int>("id", ')["end"])
+    check("generic method active argument", sig["activeParameter"] == 1)
+    sig = at("signatureHelp", span(generic, 'select(Pair<string, int>("id", 42), ')["end"])
+    check("generic commas are not parameters", sig["activeParameter"] == 1 and len(sig["signatures"][0]["parameters"]) == 2)
+    errors = change(65, generic.replace("choose<int>", "choose<int, string>"))
+    check("generic type arity", any(d["code"] == 4030 and "type arguments" in d["message"] for d in errors))
+    errors = change(66, "package demo\nclass Empty<T> {}\nfunc main(): int { let x = Empty() return 0 }\n")
+    check("generic missing inference", any(d["code"] == 4031 and "infer" in d["message"] for d in errors))
+    errors = change(67, """package demo
+trait HasId { method id(): int }
+class Plain {}
+class Checked<T: HasId> { value: T }
+func consume(x: Checked<Plain>): int { return 1 }
+""")
+    check("bound on unused signature", any(d["code"] == 4016 for d in errors))
+    pending = """package demo
+class User {
+    id: int64
+    public constructor(id: int64) { this.id = }
+}
+"""
+    check("incomplete assignment", any(d["code"] == 2001 for d in change(68, pending)))
+    point = span(pending, "this.id =")["end"]
+    param = position(pending, "int64)")
+    notify("textDocument/didChange", {
+        "textDocument": {"uri": uri, "version": 69},
+        "contentChanges": [
+            {"range": {"start": point, "end": point}, "text": " id"},
+            {"range": {"start": param, "end": {**param, "character": param["character"] + 5}}, "text": "int63"},
+        ],
+    })
+    edited = pending.replace("this.id =", "this.id = id").replace("int64)", "int63)")
+    errors = read_message()["params"]["diagnostics"]
+    check("incremental assignment clears stale error", [(e["code"], e["range"]) for e in errors] ==
+          [(4027, span(edited, "int63"))])
+    check("correct integer width", any(edit["newText"] == "int64" for action in fixes(edited, "int63")
+          for edit in action["edit"]["changes"][uri]))
+    check("repair clears diagnostics", not change(70, edited.replace("int63", "int64")))
+    deep = """package demo
+class Leaf {
+    name: string
+    private named: int
+    next: Leaf
+}
+class Root<T> {
+    child: T
+    public method current(): T { return this.child }
+    public method needs(x: int): T { return this.child }
+}
+func make(): Leaf { return Leaf() }
+func demo(root: Root<Leaf>, first: Leaf, second: Leaf, number: int, notice: string): string {
+    return EXPR
+}
+"""
+
+    def expression(version, expr, prefix=None):
+        text = deep.replace("EXPR", expr)
+        change(version, text)
+        return complete_after(text, "return " + (expr if prefix is None else prefix))
+
+    choices = expression(71, "na")
+    check("deep top three distinct roots", [k for k in choices if "." in k] ==
+          ["first.name", "second.name", "make().name"])
+    check("deep filter and insertion", choices["make().name"]["filterText"] == "name" and
+          choices["make().name"]["textEdit"]["newText"] == "make().name")
+    choices = expression(72, "root.")
+    check("instantiate field and result", choices["child"]["detail"] == "child: Leaf" and
+          choices["current"]["detail"].endswith("): Leaf"))
+    choices = expression(73, "root.na")
+    check("deep field before nullary method", list(choices) ==
+          ["child.name", "current().name", "child.next.name"])
+    check("deep exclude required arguments and private fields", not any("needs" in k or "named" in k for k in choices))
+    check("selector on field", list(expression(74, "root.child.")) == ["name", "next.name", "next"])
+    check("selector on call", list(expression(75, "root.current().")) == ["name", "next.name", "next"])
+    choices = expression(76, "n")
+    check("expected return type before alphabetical", list(choices)[0] == "notice" and
+          choices["first.name"]["sortText"] < choices["number"]["sortText"])
+    choices = expression(77, "first.ne")
+    check("recursive path bounded by member identity", "next.name" in choices and
+          all("next.next" not in k for k in choices))
+    choices = expression(78, "root.chXYZ", "root.ch")
+    check("replace entire identifier", choices["child"]["textEdit"]["range"] ==
+          span(deep.replace("EXPR", "root.chXYZ"), "chXYZ"))
+    check("no comment chains", not expression(79, "// na"))
+    check("no string chains", not expression(80, '"na"', '"na'))
+    shadow = deep.replace("return EXPR", "let first = 1\n    return na")
+    change(81, shadow)
+    check("shadowed roots", "first.name" not in complete_after(shadow, "return na"))
+    type_only = deep.replace("return EXPR", "let target: Le")
+    change(82, type_only)
+    types = complete_after(type_only, "target: Le")
+    check("no deep chains in type positions", "Leaf" in types and not any("." in k for k in types))
+    library = """package demo
+import moilang.library.collections.map.Map
+func main(): int {
+    let entries = Map<string, int>()
+    return cou
+}
+"""
+    change(83, library)
+    choices = complete_after(library, "return cou")
+    check("imported deep method", "entries.count" in choices and
+          choices["entries.count"]["textEdit"]["newText"] == "entries.count($0)")
+    lookup = library.replace("return cou", "return entries.ge")
+    change(84, lookup)
+    get = complete_after(lookup, "entries.ge")["get"]
+    check("imported generic arguments", "key: string" in get["detail"] and "missing: int" in get["detail"])
+    check("negotiated label details", get.get("labelDetails", {}).get("detail", "").startswith("(key: string"))
+    check("unterminated string", not expression(85, '"na'))
+    check("no chain in a definition", not expression(86, "let na"))
+    assigned = deep.replace("return EXPR", "let label: string = n")
+    change(87, assigned)
+    check("expected binding", next(iter(complete_after(assigned, "label: string = n"))) == "notice")
+    argument = deep.replace("EXPR", "show(n)") + "func show(text: string): string { return text }\n"
+    change(88, argument)
+    check("expected parameter", next(iter(complete_after(argument, "show(n"))) == "notice")
+    nested_type = deep.replace("return EXPR", "let target: Root<Le")
+    change(89, nested_type)
+    types = complete_after(nested_type, "target: Root<Le")
+    check("nested type filter", "Leaf" in types and "let" not in types)
+    check("identifier definition", not complete_after(nested_type, "func demo(ro"))
+    wide = "package demo\nclass Leaf { name: string }\nfunc wide(" + ", ".join(
+        "item%03d: Leaf" % i for i in range(132)) + ", nameLocal: string): string { return na }\n"
+    change(90, wide)
+    page = at("completion", span(wide, "return na")["end"])
+    labels = [item["label"] for item in page["items"]]
+    check("budget keeps direct results", page["isIncomplete"] and labels[0] == "nameLocal")
+    check("deep lexical tie break", [k for k in labels if k.endswith(".name")] ==
+          ["item004.name", "item005.name", "item006.name"])
+    runtime_source = """package com.aggitech
+import builtin.runtime
+import builtin.io.console
+
+func main() {
+    let argType = Runtime.argument("type")
+    argType.
+
+    Console.printline(argType)
+}
+"""
+    for version, target in [(91, "argType."), (92, 'Runtime.argument("type").')]:
+        text = runtime_source if version == 91 else runtime_source.replace(')\n    argType.', ').')
+        errors = change(version, text)
+        check("no lowering error for " + target, not any(d["code"] == 3001 for d in errors))
+        hover = at("hover", position(text, "argType ="))
+        check("inferred runtime string " + target, "argType: string" in hover["contents"]["value"])
+        choices = complete_after(text, target)
+        check("only valid string rewrites " + target, set(choices) == {"textBytes", "byteLength"})
+        check("preserve expression " + target, choices["byteLength"]["textEdit"] == {
+            "range": span(text, target), "newText": "textBytes(" + target[:-1] + ").len()"})
+    chains = """package demo
+class Leaf {
+    name: string
+    public constructor(name: string) { this.name = name }
+}
+class Box<T> {
+    value: T
+    public constructor(value: T) { this.value = value }
+    public method get(): T { return this.value }
+    public method choose<U>(x: U): U { return x }
+}
+func identity<T>(x: T): T { return x }
+func main(): int {
+    let box = Box(Leaf("hi"))
+    let result = EXPR
+    return 0
+}
+"""
+    for version, (expr, ty, name) in enumerate([
+            ("identity(box).", "Box<Leaf>", "get"),
+            ("identity(box).get().", "Leaf", "name"),
+            ("identity<Box<Leaf>>(box).get().", "Leaf", "name"),
+            ('box.choose(Leaf("a.b")).', "Leaf", "name"),
+            ('Box(Box(Leaf("hello"))).get().get().', "Leaf", "name"),
+            ('box.choose<string>("abc").', "string", "textBytes"),
+            ("box.get().name.", "string", "byteLength"),
+            ("box.get()\n    result.", "Leaf", "name"),
+            ('textBytes("hi").', "int32[]", "get")], 93):
+        text = chains.replace("EXPR", expr)
+        change(version, text)
+        options = complete_after(text, expr.split("\n")[-1])
+        check("inferred selector " + expr, name in options and "func" not in options)
+        hover = at("hover", position(text, "result ="))
+        check("inferred initializer " + expr, "result: " + ty in hover["contents"]["value"])
+        if ty == "Box<Leaf>":
+            check("generic result substitutes member", options["get"]["detail"].endswith("): Leaf"))
+        if ty == "int32[]":
+            check("array get element", options["get"]["detail"].endswith("): int32"))
+    partial = chains.replace("EXPR", "identity(box).get().na")
+    change(102, partial)
+    check("generic chain with partial member", list(complete_after(partial, "get().na")) == ["name"])
+    imported_chain = chains.replace("package demo", """package demo
+import moilang.library.collections.array.Array
+import moilang.library.collections.map.Map""").replace("    let result", """    let entries = Map<string, Leaf>()
+    let values = Array<Box<Leaf>>()
+    let result""")
+    for version, expr, member in [
+            (103, "values.at(0, box).get().", "name"),
+            (104, 'identity(entries).get("key", Leaf("backup")).name.', "textBytes"),
+            (105, "identity(entries).", "get")]:
+        text = imported_chain.replace("EXPR", expr)
+        change(version, text)
+        options = complete_after(text, expr)
+        check("imported nested result " + expr, member in options)
+        if member == "get":
+            check("map result after identity", options[member]["detail"].endswith("missing: Leaf): Leaf"))
+    eof = chains.split("EXPR")[0] + "identity(box).get()."
+    change(106, eof)
+    check("chain in unfinished block", "name" in complete_after(eof, "identity(box).get()."))
+    console = """package com.aggitech
+import builtin.runtime
+import builtin.io.console
+
+func main() {
+    let argType = Console.
+
+    Console.printline(argType)
+}
+"""
+    errors = change(107, console)
+    console_pos = span(console, "Console.")["end"]
+    check("incomplete class selector points at missing member", errors and
+          errors[0]["code"] == 2001 and errors[0]["range"] == {"start": console_pos, "end": console_pos})
+    options = at("completion", console_pos)["items"]
+    check("all Console methods in incomplete initializer",
+          [it["label"] for it in options] == ["print", "printline", "println", "readln"] and
+          all(it["kind"] == 2 and not it.get("additionalTextEdits") for it in options))
+    check("stable Console response", options == at("completion", console_pos)["items"])
+
+    widget = """package demo
+trait HasId { method number(): int }
+class Widget<T> {
+    public id: int
+    public var name: string
+    public let value: T
+    private var secret: int
+    public constructor(value: T) { this.value = value }
+    public method get(): T { return this.value }
+    private method hidden(): int { return 0 }
+    public static method create(): int { return 0 }
+    private static method internal(): int { return 0 }
+    public method test(): int { INSIDE return 0 }
+}
+impl HasId for Widget<T> { method number(): int { return 1 } }
+func inspect(item: Widget<string>): int {
+    EXPR
+    return 0
+}
+"""
+    for version, expr in enumerate(["item.", "Widget.", "this."], 108):
+        text = widget.replace("INSIDE", expr if expr == "this." else "").replace(
+            "EXPR", "" if expr == "this." else expr)
+        change(version, text)
+        pos = span(text, "int { this." if expr == "this." else expr)["end"]
+        options = at("completion", pos)["items"]
+        members = {it["label"]: it for it in options}
+        expected = {"id", "name", "value", "get", "number", "test"}
+        if expr == "Widget.":
+            expected = {"create"}
+        if expr == "this.":
+            expected.update(["secret", "hidden"])
+        check("visible members " + expr, set(members) == expected and len(options) == len(expected))
+        if expr == "item.":
+            check("specialized property and method",
+                  members["value"]["kind"] == 5 and members["get"]["kind"] == 2 and
+                  all(members[n]["detail"].endswith(": string") for n in ["value", "get"]))
+
+    def record_doc(package):
+        return {"uri": "file:///tmp/" + package + "/Record.moi", "version": 1,
+                "languageId": "moislang", "text": f"""package {package}
+public class Record {{
+    public var {package}Field: int
+    private var secret: int
+    public method {package}Method(): int {{ return 0 }}
+    private method hidden(): int {{ return 0 }}
+}}
+"""}
+
+    previous = None
+    for version, order in [(111, ["alpha", "beta"]), (113, ["beta", "alpha"])]:
+        for pkg in order:
+            notify("textDocument/didOpen", {"textDocument": record_doc(pkg)})
+            read_message()
+        text = """package demo
+import alpha.Record
+import beta
+func inspect(entry: Record): int {
+    entry.
+    return 0
+}
+"""
+        change(version, text)
+        pos = span(text, "entry.")["end"]
+        options = at("completion", pos)["items"]
+        check("explicit class import " + order[0], {it["label"] for it in options} ==
+              {"alphaField", "alphaMethod"} and (previous is None or previous == options))
+        previous = options
+        ambiguous = text.replace("alpha.Record", "alpha")
+        change(version + 1, ambiguous)
+        check("ambiguous receiver " + order[0], not complete_after(ambiguous, "entry."))
+        for pkg in order:
+            notify("textDocument/didClose", {"textDocument": {"uri": record_doc(pkg)["uri"]}})
+            read_message()
+
+    input_source = """package demo
+import builtin.io.console
+func main(): int {
+    let name = Console.readln()
+    Console.println(name)
+    return 0
+}
+"""
+    check("readln accepts no arguments", not change(115, input_source))
+    check("readln has string result", complete_after(input_source, "Console.")["readln"]["detail"]
+          == "method readln(): string")
+    partial = input_source.replace("Console.println(name)", "name.")
+    change(116, partial)
+    check("readln inferred string", "textBytes" in complete_after(partial, "name."))
+    binary = input_source.replace("Console.readln()", 'readBytes("input.txt")').replace("Console.println(name)", "name.")
+    change(117, binary)
+    check("camelCase builtin completion", "readBytes" in complete_after(binary, "readB"))
+    check("byte array completion", "len" in complete_after(binary, "name."))
+    other_uri = uri
+    from pathlib import Path
+    uri = (Path(root) / "src/Main.moi").as_uri()
+    sample = """package mois.lsp
+func main(): int {
+    let server = Server()
+    server.serve()
+    return server.exitCode
+}
+"""
+    notify("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": sample}})
+    errors = read_message()["params"]["diagnostics"]
+    check("unopened sibling diagnostics", not errors)
+    check("unopened sibling completion", "serve" in complete_after(sample, "server."))
+    check("unopened sibling definition", (at("definition", position(sample, "Server")) or {}).get("uri", "").endswith("/Server.moi"))
+    check("hide private sibling methods", "loadProject" not in complete_after(sample, "server."))
+    typo = sample.replace("server.serve", "server.sreve")
+    errors = change(2, typo)
+    check("incorrect sibling method", len(errors) == 1 and errors[0]["range"] == span(typo, "sreve"))
+    uri = (Path(root) / "src/ModelConsumer.moi").as_uri()
+    real = "package mois.lsp\nfunc consume(facts: FileFacts, symbol: Symbol): int { return 0 }\n"
+    notify("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": real}})
+    check("same-package annotations across differently named files",
+          read_message()["params"]["diagnostics"] == [])
+    uri = other_uri
 
 shutdown = request("shutdown", None)
 check("shutdown", "result" in shutdown and shutdown.get("result") is None)

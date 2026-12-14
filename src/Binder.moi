@@ -48,6 +48,16 @@ class Binder {
         if facts.scopes.len() > 0 {
             facts.scopes[0].end = facts.bytes.len()
         }
+        // An impl may precede its class. Bind its methods after all names exist.
+        var i = 0
+        while i < facts.symbols.len() {
+            let methodSymbol = lspSymbolAt(facts.symbols, i)
+            if methodSymbol.implName != "" {
+                let target = findTop(methodSymbol.implName)
+                if target >= 0 { methodSymbol.owner = target }
+            }
+            i = i + 1
+        }
         resolveUses()
     }
 
@@ -66,6 +76,7 @@ class Binder {
         let header = skipUntilBrace(index)
         index = header
         let symbol = addSymbol(typeKind, lspTokenText(facts, name), name.start, name.length, keyword.start, currentOwner())
+        symbol.isPrivate = modifier(at, 61)
         symbol.detail = detailUntil(keyword.start, index)
         symbol.doc = leadingDoc(keyword.start)
         if kindAt(index) != 19 {
@@ -80,8 +91,22 @@ class Binder {
             let mark = index
             index = skipModifiers(index)
             let kind = kindAt(index)
+            // A bare class member may still be a partially typed constructor.
+            // "constructor: Type" remains a normal field.
+            let candidate = typeKind == 5 && kind == 1 && kindAt(index + 1) != 23
+            if candidate {
+                let member = tokenAt(index)
+                member.constructorOwner = currentOwner()
+            }
+            let initializing = candidate && wordAt(index) == "constructor"
+            if initializing == false && (typeKind == 2 || typeKind == 5) && (kind == 1 || kind == 11 || kind == 12) {
+                var first = index
+                if kind != 1 { first = first + 1 }
+                let field = tokenAt(first)
+                field.fieldStart = true
+            }
             if kind == 20 { index = index + 1; break }
-            if kind == 9 || kind == 60 {
+            if kind == 9 || kind == 60 || (initializing && kindAt(index + 1) == 17) {
                 index = readRoutine(index, currentOwner())
             } else if kind == 11 || kind == 12 || kind == 69 {
                 index = readBinding(index, false)
@@ -115,9 +140,10 @@ class Binder {
             return index
         }
         if next == 23 {
+            markTypeColon(index + 1)
             let symbol = addSymbol(3, lspTokenText(facts, name), name.start, name.length, name.start, currentOwner())
-            index = index + 1
-            index = index + 1
+            symbol.isPrivate = modifier(at, 61) || modifier(at, 77)
+            index = index + 2
             if kindAt(index) == 1 { symbol.typeName = lspTokenText(facts, tokenAt(index)) }
             index = skipType(index)
             symbol.detail = detailUntil(name.start, index)
@@ -134,13 +160,42 @@ class Binder {
     private method readImpl(at: int): int {
         index = skipUntilBrace(at + 1)
         if kindAt(index) != 19 { return index }
-        return readBlock(index)
+        if kindAt(at + 2) != 57 || kindAt(at + 3) != 1 { return readBlock(index) }
+        let target = wordAt(at + 3)
+        index = index + 1
+        while index < facts.tokens.len() && kindAt(index) != 20 {
+            index = skipModifiers(index)
+            if kindAt(index) == 20 { break }
+            if kindAt(index) == 60 || kindAt(index) == 9 {
+                let first = facts.symbols.len()
+                index = readRoutine(index, -1)
+                if first < facts.symbols.len() {
+                    facts.symbols[first].kind = 4
+                    facts.symbols[first].implName = target
+                }
+            } else { index = index + 1 }
+        }
+        if kindAt(index) == 20 { index = index + 1 }
+        return index
+    }
+
+    // Modifiers may be combined, for example private static async method.
+    private method modifier(at: int, wanted: int): bool {
+        var i = at - 1
+        while i >= 0 {
+            let k = kindAt(i)
+            if k == wanted { return true }
+            if k != 10 && k != 61 && k != 64 && k != 54 && k != 56 && k != 76 && k != 77 { break }
+            i = i - 1
+        }
+        return false
     }
 
     private method readRoutine(at: int, owner: int): int {
         index = at
         let keyword = tokenAt(index)
-        index = index + 1
+        let initializing = keyword.kind == 1 && owner >= 0
+        if initializing == false { index = index + 1 }
         if kindAt(index) != 1 {
             lspError(facts, keyword.start, keyword.end(), "expected a function name")
             return index
@@ -152,6 +207,9 @@ class Binder {
         if keyword.kind == 60 || owner >= 0 { routineKind = 4 }
         let symbol = addSymbol(routineKind, lspTokenText(facts, name), name.start, name.length, keyword.start, owner)
         symbol.doc = leadingDoc(keyword.start)
+        symbol.isConstructor = initializing
+        symbol.isStatic = modifier(at, 64)
+        symbol.isPrivate = modifier(at, 61) || modifier(at, 77)
         let scope = pushScope(name.start)
         if kindAt(index) == 17 {
             index = index + 1
@@ -161,7 +219,12 @@ class Binder {
                     let param = tokenAt(index)
                     lspAddLocal(12, lspTokenText(facts, param), param, scope, readParamType(index + 1))
                     index = index + 1
-                    if kindAt(index) == 23 { index = skipType(index + 1) }
+                    if kindAt(index) == 23 {
+                        markTypeColon(index)
+                        let first = tokenAt(index + 1)
+                        index = skipType(index + 1)
+                        facts.locals[facts.locals.len() - 1].displayType = detailUntil(first.start, index)
+                    }
                     if kindAt(index) == 27 { index = skipComma(index + 1) }
                 } else if kindAt(index) == 25 {
                     index = index + 1
@@ -174,6 +237,7 @@ class Binder {
             if kindAt(index) == 18 { index = index + 1 }
         }
         if kindAt(index) == 23 {
+            markTypeColon(index)
             index = index + 1
             if kindAt(index) == 1 { symbol.typeName = lspTokenText(facts, tokenAt(index)) }
             index = skipType(index)
@@ -198,25 +262,41 @@ class Binder {
         if kindAt(index) != 1 { return index }
         let name = tokenAt(index)
         var typeName = ""
+        var display = ""
+        var initializerEnd = 0
         index = index + 1
         if kindAt(index) == 23 {
+            markTypeColon(index)
             index = index + 1
             if kindAt(index) == 1 { typeName = lspTokenText(facts, tokenAt(index)) }
+            let first = tokenAt(index)
             index = skipType(index)
+            display = detailUntil(first.start, index)
         }
         if kindAt(index) == 27 {
             index = index + 1
             if typeName == "" && kindAt(index) == 1 {
-                typeName = lspTokenText(facts, tokenAt(index))
+                // The qualifier of a call is not its result type. Retain a
+                // constructor hint only when the RHS starts with a type name.
+                let paren = callParen(index + 1)
+                let initial = facts.bytes[tokenAt(index).start]
+                if paren >= 0 && initial >= 65 && initial <= 90 && kindAt(skipBalanced(paren)) != 26 {
+                    typeName = lspTokenText(facts, tokenAt(index))
+                    if paren > index + 1 { display = detailUntil(tokenAt(index).start, paren) }
+                }
             }
             index = skipSemicolon(index)
+            initializerEnd = lspTokenEnd(tokenAt(index - 1))
         }
         if inBlock || owners.len() == 0 {
             var localKind = 11
             if keyword.kind == 11 || keyword.kind == 69 { localKind = 10 }
             lspAddLocal(localKind, lspTokenText(facts, name), name, currentScope(), typeName)
+            facts.locals[facts.locals.len() - 1].displayType = display
+            facts.locals[facts.locals.len() - 1].initializerEnd = initializerEnd
         } else {
             let symbol = addSymbol(3, lspTokenText(facts, name), name.start, name.length, keyword.start, currentOwner())
+            symbol.isPrivate = modifier(at, 61) || modifier(at, 77)
             symbol.typeName = typeName
             symbol.detail = detailUntil(keyword.start, index)
             symbol.rangeEnd = tokenAt(index).start
@@ -287,6 +367,25 @@ class Binder {
         return index
     }
 
+    // Match a balanced type list only when it ends in a call.
+    private method callParen(at: int): int {
+        if kindAt(at) == 17 { return at }
+        if kindAt(at) != 30 || kindAt(at + 1) != 1 { return -1 }
+        var cursor = at
+        var depth = 0
+        while cursor < facts.tokens.len() {
+            let kind = kindAt(cursor)
+            if kind == 30 { depth = depth + 1 }
+            else if kind == 31 { depth = depth - 1 }
+            else if kind == 46 { depth = depth - 2 }
+            else if kind != 1 && kind != 25 && kind != 21 && kind != 22 && kind != 39 { return -1 }
+            cursor = cursor + 1
+            if depth == 0 && kindAt(cursor) == 17 { return cursor }
+            if depth <= 0 { return -1 }
+        }
+        return -1
+    }
+
     private method readIdent(at: int): int {
         index = at
         let token = tokenAt(index)
@@ -296,6 +395,7 @@ class Binder {
             lspAddLocal(11, name, token, currentScope(), "")
             return index + 1
         }
+        let paren = callParen(index + 1)
         let use = IdentUse()
         use.name = name
         use.start = token.start
@@ -304,13 +404,13 @@ class Binder {
         use.owner = currentOwner()
         if index > 0 && kindAt(index - 1) == 26 {
             use.useKind = 4
-            if next == 17 { recordCall(name, index + 1) }
+            if paren >= 0 { recordCall(name, paren) }
             if index > 1 && kindAt(index - 2) == 1 {
                 use.receiver = lspTokenText(facts, tokenAt(index - 2))
             }
-        } else if next == 17 {
+        } else if paren >= 0 {
             use.useKind = 3
-            recordCall(name, index + 1)
+            recordCall(name, paren)
         } else if next == 27 {
             use.useKind = 2
         } else {
@@ -396,22 +496,20 @@ class Binder {
         if local >= 0 {
             return findTop(facts.locals[local].typeName)
         }
+        if name == "this" { return lspInstanceAt(facts, at) }
         return findTop(name)
     }
 
     private method lspFindLocal(name: string, scope: int, at: int): int {
         var current = scope
-        var found = -1
+        // Walk only declarations belonging to the enclosing scopes, newest first.
         while current >= 0 {
-            var index = 0
-            while index < facts.locals.len() {
+            var index = facts.scopes[current].lastLocal
+            while index >= 0 {
                 let local = lspLocalAt(facts.locals, index)
-                if local.scope == current && local.name == name && local.start <= at {
-                    found = index
-                }
-                index = index + 1
+                if local.start <= at && local.name == name { return index }
+                index = local.previousInScope
             }
-            if found >= 0 { return found }
             current = facts.scopes[current].parent
         }
         return -1
@@ -422,7 +520,7 @@ class Binder {
         var index = 0
         while index < facts.symbols.len() {
             let symbol = lspSymbolAt(facts.symbols, index)
-            if symbol.owner == owner && symbol.name == name { return index }
+            if symbol.owner == owner && symbol.name == name && symbol.isConstructor == false { return index }
             index = index + 1
         }
         return -1
@@ -445,23 +543,39 @@ class Binder {
         var cursor = paren
         var close = -1
         var commas: int[] = []
+        var count = 0
+        var pending = true
         while cursor < facts.tokens.len() {
             let kind = kindAt(cursor)
-            if kind == 17 { depth = depth + 1 }
-            else if kind == 18 {
-                depth = depth - 1
-                if depth == 0 {
-                    close = tokenAt(cursor).start
-                    break
-                }
-            } else if kind == 25 && depth == 1 {
-                commas.push(tokenAt(cursor).start)
+            if (kind == 18 || kind == 20 || kind == 24) && depth == 1 {
+                close = tokenAt(cursor).start
+                break
             }
+            if depth == 1 && kind == 30 {
+                let nested = callParen(cursor)
+                if nested >= 0 { cursor = nested; continue }
+            }
+            if depth == 1 && kind != 100 && kind != 101 {
+                if kind == 25 {
+                    commas.push(tokenAt(cursor).start)
+                    pending = true
+                } else if pending {
+                    count = count + 1
+                    pending = false
+                }
+            }
+            if kind == 17 || kind == 19 || kind == 21 { depth = depth + 1 }
+            else if kind == 18 || kind == 20 || kind == 22 { depth = depth - 1 }
             cursor = cursor + 1
         }
-        if close < 0 { return }
+        if close < 0 { close = facts.bytes.len() }
         let site = CallSite()
+        site.useIndex = facts.uses.len()
+        site.arguments = count
         site.name = name
+        if paren > index + 1 {
+            site.typeArgs = lspPart(facts.bytes, tokenAt(index + 1).start, lspTokenEnd(tokenAt(paren - 1)))
+        }
         site.open = tokenAt(paren).start
         site.close = close
         site.commas = commas
@@ -489,6 +603,9 @@ class Binder {
         local.length = token.length
         local.scope = scope
         local.typeName = typeName
+        let owner = lspScopeAt(facts.scopes, scope)
+        local.previousInScope = owner.lastLocal
+        owner.lastLocal = facts.locals.len()
         facts.locals.push(local)
     }
 
@@ -518,6 +635,11 @@ class Binder {
     private method currentOwner(): int {
         if owners.len() == 0 { return -1 }
         return owners[owners.len() - 1]
+    }
+
+    private method markTypeColon(at: int): unit {
+        let colon = tokenAt(at)
+        colon.typeColon = true
     }
 
     private method kindAt(at: int): int {
@@ -575,6 +697,7 @@ class Binder {
             let kind = kindAt(cursor)
             if kind == 30 { depth = depth + 1 }
             if kind == 31 || kind == 33 || kind == 46 {
+                if kind == 46 { depth = depth - 1 }
                 depth = depth - 1
                 if depth <= 0 { return cursor + 1 }
             }
@@ -590,6 +713,7 @@ class Binder {
         while cursor < facts.tokens.len() && guard < 10000 {
             guard = guard + 1
             let kind = kindAt(cursor)
+            if cursor > at && angle == 0 && kind == 1 && kindAt(cursor - 1) != 26 { break }
             let typeToken = kind == 1 || kind == 26 || kind == 21 || kind == 22 || kind == 63 || kind == 30 || kind == 31
             if typeToken == false && angle == 0 {
                 return cursor
@@ -610,7 +734,8 @@ class Binder {
             } else if kind == 30 {
                 angle = angle + 1
                 cursor = cursor + 1
-            } else if kind == 31 {
+            } else if kind == 31 || kind == 46 {
+                if kind == 46 && angle > 0 { angle = angle - 1 }
                 if angle > 0 { angle = angle - 1 }
                 cursor = cursor + 1
             } else {
@@ -748,18 +873,28 @@ class Binder {
     }
 
     private method leadingDoc(start: int): string {
-        var cursor = 0
-        var found = -1
-        while cursor < facts.tokens.len() {
-            let token = lspTokenAt(facts.tokens, cursor)
-            if token.start >= start { break }
-            if token.kind == 100 || token.kind == 101 { found = cursor }
-            cursor = cursor + 1
+        // Siblings and incomplete files may not have compiler spans yet.
+        var found = index - 1
+        while found >= 0 && facts.tokens[found].start >= start { found = found - 1 }
+        var boundary = start
+        while found >= 0 {
+            let kind = kindAt(found)
+            if kind != 10 && kind != 61 && kind != 64 && kind != 54 && kind != 56 && kind != 76 && kind != 77 { break }
+            boundary = facts.tokens[found].start
+            found = found - 1
         }
-        if found < 0 { return "" }
-        let comment = lspTokenAt(facts.tokens, found)
-        if start - comment.end() > 2 { return "" }
-        return lspTokenText(facts, comment)
+        var end = -1
+        while found >= 0 && (kindAt(found) == 100 || kindAt(found) == 101) {
+            let comment = tokenAt(found)
+            if lspLine(facts, boundary) > lspLine(facts, comment.end()) + 1 { break }
+            let raw = lspTokenText(facts, comment)
+            if lspStarts(raw, "///") == false && lspStarts(raw, "/**") == false { break }
+            if end < 0 { end = comment.end() }
+            boundary = comment.start
+            found = found - 1
+        }
+        if end < 0 { return "" }
+        return lspPart(facts.bytes, boundary, end)
     }
 
     private method symbolKindForType(kind: int): int {
