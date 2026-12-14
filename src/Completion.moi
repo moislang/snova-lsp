@@ -20,6 +20,10 @@ class Completion {
         while end < facts.bytes.len() && lspIdentByte(facts.bytes[end]) { end = end + 1 }
     }
 
+    public static method referenceAt(facts: FileFacts, token: int): bool {
+        return token >= 2 && facts.tokens[token].kind == 23 && facts.tokens[token - 1].kind == 23
+    }
+
     public method defining(facts: FileFacts): bool {
         var j = 0
         while j < facts.locals.len() {

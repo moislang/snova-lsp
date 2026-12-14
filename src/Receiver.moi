@@ -117,6 +117,56 @@ class Receiver {
         items.push(item)
     }
 
+    public static method reflectionInfo(name: string): SourceSpan {
+        let info = SourceSpan()
+        if name == "typeOf" {
+            info.label = "method typeOf(): string"
+            info.doc = "Returns the static type name after generic specialization."
+        } else if name == "fieldsOf" {
+            info.label = "method fieldsOf(): string[]"
+            info.doc = "Lists public field names in declaration order. Use comptime for to unroll field access."
+        } else if name == "methodsOf" {
+            info.label = "method methodsOf(): string[]"
+            info.doc = "Lists declared public methods, excluding constructors."
+        } else if name == "annotationsOf" {
+            info.label = "method annotationsOf(): string[]"
+            info.doc = "Lists annotation names on the declared type."
+        } else if name == "implements" {
+            info.label = "method implements<U>(): bool"
+            info.doc = "Checks the receiver's static type against contract U at compile time."
+        } else if name == "sizeOf" {
+            info.label = "method sizeOf(): int32"
+            info.doc = "Returns the target payload width in bytes, excluding referenced storage."
+        } else if name == "hasField" {
+            info.label = "method hasField(name: string): bool"
+            info.doc = "Checks a public field at compile time. Dynamic names require @Reflect."
+        } else if name == "get" {
+            info.label = "method get<U>(name: string, fallback: U): U"
+            info.doc = "Reads a public scalar field or returns fallback. Literal names resolve at compile time. Dynamic names require @Reflect."
+        }
+        info.found = info.label != ""
+        return info
+    }
+
+    public static method reflectionItems(items: CompletionItem[], prefix: string): unit {
+        let query = Query()
+        let names = ["typeOf", "fieldsOf", "methodsOf", "annotationsOf", "implements", "sizeOf", "hasField", "get"]
+        var i = 0
+        while i < names.len() {
+            let name = names[i]
+            i = i + 1
+            if query.score(name, prefix) != 1 || query.hasItem(items, name) { continue }
+            let info = Receiver.reflectionInfo(name)
+            let item = CompletionItem()
+            item.label = name
+            item.detail = info.label
+            item.doc = info.doc
+            item.kind = 2
+            if prefix == "" { item.sortGroup = 2 }
+            items.push(item)
+        }
+    }
+
     public static method intrinsic(facts: FileFacts, request: Completion, items: CompletionItem[], ty: string, first: int, dot: int): bool {
         let prefix = request.prefix
         if ty == "string" {

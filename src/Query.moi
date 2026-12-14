@@ -41,6 +41,15 @@ class Query {
 
     // Resolve only visible declarations. An ambiguous import has no reliable documentation.
     private method imported(facts: FileFacts, use: IdentUse, args: string, calling: bool): SourceSpan {
+        let declared = importedMember(facts, use, args, calling)
+        if declared.found || use.receiver == "" { return declared }
+        let ty = receiverType(facts, use.receiver, use.start)
+        if ty == "" && use.receiver != "this" { return declared }
+        if use.name == "get" && lspEnds(ty, "[]") { return declared }
+        return Receiver.reflectionInfo(use.name)
+    }
+
+    private method importedMember(facts: FileFacts, use: IdentUse, args: string, calling: bool): SourceSpan {
         let result = SourceSpan()
         var instance = receiverType(facts, use.receiver, use.start)
         if instance == "" { instance = use.receiver }
@@ -247,7 +256,9 @@ class Query {
             let prefix = request.prefix
             let beforeDot = facts.tokenBefore(request.start)
             let deep = DeepCompletion()
-            if beforeDot >= 0 && facts.tokens[beforeDot].kind == 26 {
+            if Completion.referenceAt(facts, beforeDot) {
+                deep.references(facts, request, beforeDot - 2, items, documents, modules)
+            } else if beforeDot >= 0 && facts.tokens[beforeDot].kind == 26 {
                 let first = Receiver.first(facts, beforeDot)
                 if first >= 0 { request.infer(facts, line, character, facts.tokens[first].start) }
                 var instance = ""
@@ -265,7 +276,7 @@ class Query {
                 if instance != "" {
                     if Receiver.intrinsic(facts, request, items, instance, first, beforeDot) == false {
                         deep.search(facts, request, items, true, instance, documents, modules)
-                    }
+                    } else { Receiver.reflectionItems(items, request.prefix) }
                 } else if first >= 0 && first == beforeDot - 1 && facts.tokens[first].kind == 1 {
                     let name = facts.tokenText(facts.tokens[first])
                     deep.staticMembers(facts, request, name, items, documents, modules)
@@ -299,6 +310,7 @@ class Query {
     public method typeContext(facts: FileFacts, offset: int, prefix: string): bool {
         var i = facts.tokenBefore(offset - lspSize(prefix))
         if i < 0 { return false }
+        if Completion.referenceAt(facts, i) { return false }
         if facts.tokens[i].typeColon { return true }
         if facts.tokens[i].kind != 30 && facts.tokens[i].kind != 25 { return false }
         // A comma inside a nested type is not an argument separator.
@@ -804,7 +816,9 @@ class MemberTypes {
         var depth = 1
         while i < bytes.len() {
             if bytes[i] == 60 { depth = depth + 1 }
-            if bytes[i] == 62 { depth = depth - 1 }
+            if bytes[i] == 62 && bytes[i - 1] != 45 { depth = depth - 1 }
+            if bytes[i] == 40 { depth = depth + 1 }
+            if bytes[i] == 41 { depth = depth - 1 }
             if depth == 0 || (depth == 1 && bytes[i] == 44) {
                 parts.push(lspTrim(lspPart(bytes, start, i)))
                 if depth == 0 { return parts }
@@ -843,9 +857,13 @@ class MemberTypes {
         while cursor < bytes.len() {
             let b = bytes[cursor]
             if b == 58 { inType = true }
-            if b == 60 { depth = depth + 1 }
-            if b == 62 { depth = depth - 1 }
-            if b == 41 || (b == 44 && depth == 0) || b == 61 { inType = false }
+            // Keep nested function parameters and their result inside the type.
+            if inType && (b == 60 || b == 40) { depth = depth + 1 }
+            if b == 62 && depth > 0 && bytes[cursor - 1] != 45 { depth = depth - 1 }
+            if b == 41 {
+                if depth > 0 { depth = depth - 1 } else { inType = false }
+            }
+            if (b == 44 && depth == 0) || b == 61 { inType = false }
             if inType && lspLetterByte(b) {
                 let first = cursor
                 cursor = cursor + 1

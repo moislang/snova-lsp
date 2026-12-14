@@ -43,6 +43,21 @@ class Library {
         if entry.facts.bytes.len() == 0 {
             let pkg = entry.facts.packageName
             let parsed = analyzeText(entry.facts.source)
+            // Extension symbols belong to editor lookup only. Keep the
+            // compiler headers intact so it checks the collection element type.
+            if entry.path == "moilang.library.collections.array.Array" || entry.path == "moilang.library.collections.array.IntArray" || entry.path == "moilang.library.collections.set.Set" || entry.path == "moilang.library.collections.map.Map" || entry.path == "moilang.library.collections.queue.Queue" || entry.path == "moilang.library.collections.stack.Stack" || entry.path == "moilang.library.collections.heap.MinHeap" || entry.path == "moilang.library.collections.tree.Tree" {
+                let extension = Symbol()
+                extension.flowExtension = true
+                extension.kind = 4
+                extension.name = "flow"
+                extension.owner = 0
+                extension.typeName = "Flow<T>"
+                if entry.path == "moilang.library.collections.map.Map" { extension.typeName = "Flow<V>" }
+                if entry.path == "moilang.library.collections.array.IntArray" || entry.path == "moilang.library.collections.tree.Tree" { extension.typeName = "Flow<int>" }
+                extension.detail = "method flow(): " + extension.typeName
+                extension.doc = "Snapshots the elements, map values or tree keys into a reusable pipeline. Import moilang.library.flow.Flow."
+                parsed.symbols.push(extension)
+            }
             parsed.packageName = pkg
             entry.facts = parsed
         }
@@ -50,6 +65,8 @@ class Library {
 
     public static method referenced(facts: FileFacts, entry: Document): bool {
         var i = 0
+        if entry.facts.packageName == "moilang.library.reflection" && lspContains(facts.source, "::") { return true }
+        if entry.path == "moilang.library.flow.Flow" && lspContains(facts.source, ".flow(") { return true }
         while i < entry.facts.symbols.len() {
             let symbol = lspSymbolAt(entry.facts.symbols, i)
             if symbol.owner < 0 {

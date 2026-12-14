@@ -637,6 +637,7 @@ func demo(root: Root<Leaf>, first: Leaf, second: Leaf, number: int, notice: stri
           ["first.name", "second.name", "make().name"])
     check("deep filter and insertion", choices["make().name"]["filterText"] == "name" and
           choices["make().name"]["textEdit"]["newText"] == "make().name")
+    reflection_members = {"typeOf", "fieldsOf", "methodsOf", "annotationsOf", "implements", "sizeOf", "hasField", "get"}
     choices = expression(72, "root.")
     check("instantiate field and result", choices["child"]["detail"] == "child: Leaf" and
           choices["current"]["detail"].endswith("): Leaf"))
@@ -644,8 +645,8 @@ func demo(root: Root<Leaf>, first: Leaf, second: Leaf, number: int, notice: stri
     check("deep field before nullary method", list(choices) ==
           ["child.name", "current().name", "child.next.name"])
     check("deep exclude required arguments and private fields", not any("needs" in k or "named" in k for k in choices))
-    check("selector on field", list(expression(74, "root.child.")) == ["name", "next.name", "next"])
-    check("selector on call", list(expression(75, "root.current().")) == ["name", "next.name", "next"])
+    check("selector on field", [k for k in expression(74, "root.child.") if k not in reflection_members] == ["name", "next.name", "next"])
+    check("selector on call", [k for k in expression(75, "root.current().") if k not in reflection_members] == ["name", "next.name", "next"])
     choices = expression(76, "n")
     check("expected return type before alphabetical", list(choices)[0] == "notice" and
           choices["first.name"]["sortText"] < choices["number"]["sortText"])
@@ -719,7 +720,7 @@ func main() {
         hover = at("hover", position(text, "argType ="))
         check("inferred runtime string " + target, "argType: string" in hover["contents"]["value"])
         choices = complete_after(text, target)
-        check("only valid string rewrites " + target, set(choices) == {"textBytes", "byteLength"})
+        check("only valid string rewrites " + target, set(choices) == {"textBytes", "byteLength"} | reflection_members)
         check("preserve expression " + target, choices["byteLength"]["textEdit"] == {
             "range": span(text, target), "newText": "textBytes(" + target[:-1] + ").len()"})
     chains = """package demo
@@ -828,7 +829,7 @@ func inspect(item: Widget<string>): int {
         pos = span(text, "int { this." if expr == "this." else expr)["end"]
         options = at("completion", pos)["items"]
         members = {it["label"]: it for it in options}
-        expected = {"id", "name", "value", "get", "number", "test"}
+        expected = {"id", "name", "value", "get", "number", "test"} | reflection_members
         if expr == "Widget.":
             expected = {"create"}
         if expr == "this.":
@@ -867,7 +868,7 @@ func inspect(entry: Record): int {
         pos = span(text, "entry.")["end"]
         options = at("completion", pos)["items"]
         check("explicit class import " + order[0], {it["label"] for it in options} ==
-              {"alphaField", "alphaMethod"} and (previous is None or previous == options))
+              {"alphaField", "alphaMethod"} | reflection_members and (previous is None or previous == options))
         previous = options
         ambiguous = text.replace("alpha.Record", "alpha")
         change(version + 1, ambiguous)
@@ -990,6 +991,59 @@ public method forEach(sink: IntConsumer): int {}
 """
         check("recover incomplete generic declarations", bool(change(128, partial_header)))
         check("collection analysis after recovery", not change(129, collected))
+        mapped = collected.replace("Flow.fromList(source)", "source.flow().map((x) -> { return x * 2 })")
+        check("Flow lambda analysis", not change(130, mapped))
+        check("collection flow extension", "flow" in complete_after(mapped, "source."))
+        check("chained flow extension", "map" in complete_after(mapped, "source.flow()."))
+        strings = mapped.replace("Array<int>", "Array<string>").replace("x * 2", 'x + "!"').replace(".sorted()", "")
+        check("string pipeline analysis", not change(131, strings))
+        check("generic string flow", "Flow<string>" in complete_after(strings, "source.")["flow"]["detail"])
+        ops = complete_after(strings, "source.flow().")
+        check("string pipeline operations", "map" in ops and "sum" not in ops)
+        check("generic callback detail", "func(string)" in ops["map"]["detail"])
+        check("generic reducer detail", "func(A,string)" in ops["reduce"]["detail"].replace(" ", ""))
+        instance = """package demo
+class Entry { public var name: string = "Ana" }
+func main(): int {
+    let entry = Entry()
+    let names = entry.fieldsOf()
+    return names.len()
+}
+"""
+        check("instance reflection without import", not change(132, instance))
+        methods = complete_after(instance, "entry.")
+        check("instance reflection methods", reflection_members <= methods.keys())
+        check("instance reflection documentation", "comptime for" in methods["fieldsOf"]["documentation"]["value"])
+        check("instance reflection hover", "public field names" in at("hover", position(instance, "fieldsOf"))["contents"]["value"])
+        check("dynamic instance reflection requires opt-in", any(d["code"] == 4035 for d in change(133,
+              instance.replace("let names", 'let key = "name"\n    entry.hasField(key)\n    let names'))))
+        refs = """package demo
+import moilang.library.reflection.Class
+import moilang.library.reflection.Property0
+import moilang.library.reflection.Property1
+class Entry {
+    public var title: string = "Ana"
+    private var secret: int = 0
+    public method label(suffix: string): string { return title + suffix }
+    public method clear(): unit {}
+}
+func main(): int {
+    let entry = Entry()
+    let key = Entry::title
+    let current = entry::title
+    let descriptor = Entry::class
+    if key.get(entry) != current.get() { return 1 }
+    return 0
+}
+"""
+        check("reference analysis", not change(134, refs))
+        fields = complete_after(refs, "Entry::")
+        check("public reference fields", set(fields) == {"class", "title", "label"} and fields["title"]["detail"] == "Property1<Entry, string>" and fields["class"]["detail"] == "Class<Entry>")
+        check("computed property detail", fields["label"]["detail"] == "Property2<Entry, string, string>" and "moilang.library.reflection.Property2" in fields["label"]["additionalTextEdits"][0]["newText"])
+        check("bound property detail", complete_after(refs, "entry::")["title"]["detail"] == "Property0<string>")
+        check("reference methods", "get" in complete_after(refs, "key."))
+        check("private reference diagnostic", any(d["code"] == 4038 for d in change(135, refs.replace("Entry::title", "Entry::secret"))))
+        check("string tasks", {"parallelForEach", "forEachAsync"} <= ops.keys())
     other_uri = uri
     from pathlib import Path
     uri = (Path(root) / "src/Main.moi").as_uri()
@@ -1014,6 +1068,18 @@ func main(): int {
     notify("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": real}})
     check("same-package annotations across differently named files",
           read_message()["params"]["diagnostics"] == [])
+    uri = (Path(root) / "src/Automobile.moi").as_uri()
+    contract = "package cars\npublic interface Automobile { method beep(); }\n"
+    notify("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": contract}})
+    check("interface declaration", not read_message()["params"]["diagnostics"])
+    uri = (Path(root) / "src/Car.moi").as_uri()
+    car = "package cars\npublic class Car : Automobile {}\n"
+    notify("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": car}})
+    errors = read_message()["params"]["diagnostics"]
+    check("missing sibling interface method", any(d["code"] == 4012 and "beep" in d["message"] and d["range"] == span(car, "Automobile") for d in errors))
+    check("implemented sibling interface", not change(2, car.replace("{}", "{ public override method beep(): unit {} }")))
+    for version, keyword in enumerate(("implements", "extends"), 3):
+        check("reject " + keyword, any(d["code"] == 4036 for d in change(version, car.replace(":", keyword))))
     uri = other_uri
 
 shutdown = request("shutdown", None)

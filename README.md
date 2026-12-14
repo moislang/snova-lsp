@@ -66,7 +66,8 @@ The server links the compiler analysis API privately. Applications can import st
 - Type `IntM` and select `IntMap` to add `import moilang.library.collections.map.IntMap`. An existing package or type import is reused.
 - On an unresolved class name, use the editor's quick fix to insert the import. Complete a path directly after `import moilang.library.`.
 - For a variable of type `IntMap`, type `table.` to see its public methods.
-- Import `moilang.library.reflection.Reflection` and type `Reflection.` for static queries and the requirements for runtime reads. Import `moilang.library.flow.Flow` to explore integer pipelines after `Flow.from(values).`.
+- Type `User::` or `user::` for typed class and property references. Completion shows the receiver and result types and adds the matching `moilang.library.reflection` import. Use `User::name.getter()` as a Flow mapper.
+- Type `user.` for instance reflection without imports. Literal names in `user.hasField("age")` and `user.get<int>("age", -1)` resolve at compile time. Runtime names require `@Reflect`. Import `moilang.library.reflection.Reflection` for static queries without an instance. Import `moilang.library.flow.Flow` to explore generic pipelines after `Flow.from(values).` or `collection.flow().`. A `Map<K, V>` streams values by default. Use `Flow.fromKeys(map)` for keys.
 
 Migrate existing `mois.library.*` imports to `moilang.library.*` and use the matching standard library checkout. To build the program, the compiler still needs the matching package sources on the project's search paths (such as `library.paths` for the standard library). Editor suggestions do not change project configuration.
 

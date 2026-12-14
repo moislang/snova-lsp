@@ -85,6 +85,7 @@ class DeepCompletion {
         }
         let query = Query()
         let found = CompletionOwner()
+        var adapter = -1
         found.index = query.findTop(facts, name)
         if found.index >= 0 { found.symbols = facts.symbols }
         else {
@@ -96,6 +97,9 @@ class DeepCompletion {
                     Library.loadMembers(chosen)
                 } else { chosen = lspDocumentAt(documents, selected) }
                 if DeepCompletion.priority(facts, chosen, name, selected >= documents.len()) == 4 { found.importPath = chosen.path }
+                if name == "Flow" && chosen.path == "moilang.library.flow.Flow" {
+                    adapter = query.findTop(chosen.facts, "IntFlow")
+                }
                 found.index = query.findTop(chosen.facts, name)
                 found.symbols = chosen.facts.symbols
                 found.external = true
@@ -105,7 +109,11 @@ class DeepCompletion {
         if found.index >= 0 {
             var j = 0
             while j < found.symbols.len() {
-                if found.symbols[j].owner == found.index { found.members.push(j) }
+                let candidate = lspSymbolAt(found.symbols, j)
+                if candidate.owner == found.index { found.members.push(j) }
+                if adapter >= 0 && candidate.owner == adapter && (candidate.name == "sum" || candidate.name == "sorted" || candidate.name == "cursor") {
+                    found.members.push(j)
+                }
                 j = j + 1
             }
         }
@@ -133,6 +141,81 @@ class DeepCompletion {
         if s.isPrivate && (external || s.owner != contextOwner) { return false }
         if throughType { return s.kind == 9 || (s.kind == 4 && s.isStatic) }
         return s.kind == 3 || (s.kind == 4 && s.isStatic == false)
+    }
+
+    private method referenceImport(facts: FileFacts, name: string): string {
+        let path = "moilang.library.reflection." + name
+        var i = 0
+        while i < facts.imports.len() {
+            if facts.imports[i].path == path { return "" }
+            i = i + 1
+        }
+        return path
+    }
+
+    // The inserted identifier is a reference, even for a computed getter.
+    public method references(facts: FileFacts, request: Completion, last: int, items: CompletionItem[], documents: Document[], modules: Document[]): unit {
+        let query = Query()
+        var first = last
+        if facts.tokens[last].kind == 31 || facts.tokens[last].kind == 46 {
+            var depth = 0
+            while first >= 0 {
+                let kind = facts.tokens[first].kind
+                if kind == 31 { depth = depth + 1 }
+                if kind == 46 { depth = depth + 2 }
+                if kind == 30 { depth = depth - 1 }
+                first = first - 1
+                if depth == 0 { break }
+            }
+        }
+        if first < 0 || facts.tokens[first].kind != 1 { return }
+        let name = lspPart(facts.bytes, facts.tokens[first].start, facts.tokens[last].start + facts.tokens[last].length)
+        var ty = query.receiverType(facts, name, request.start)
+        let bound = ty != ""
+        if bound == false { ty = name }
+        let owner = resolve(facts, ty, documents, modules)
+        if owner < 0 { return }
+        let target = lspOwnerAt(owners, owner)
+        let descriptor = CompletionItem()
+        descriptor.label = "class"
+        descriptor.detail = "Class<" + ty + ">"
+        descriptor.kind = 14
+        descriptor.importPath = referenceImport(facts, "Class")
+        descriptor.sortGroup = query.score("class", request.prefix)
+        if descriptor.sortGroup > 0 { items.push(descriptor) }
+        var i = 0
+        while i < target.members.len() {
+            let field = lspSymbolAt(target.symbols, target.members[i])
+            i = i + 1
+            if field.isPrivate || field.isStatic || field.schedulesTask || field.isConstructor { continue }
+            if field.kind != 3 && field.kind != 4 { continue }
+            let score = query.score(field.name, request.prefix)
+            if score == 0 { continue }
+            let item = query.itemFor(field, score)
+            item.kind = 5
+            let detail = query.memberDetail(target.symbols[target.index].detail, ty, field.detail, "")
+            let result = Completion.resultType(detail)
+            if result == "" || result == "unit" { continue }
+            var receivers = ""
+            var count = 0
+            if bound == false { receivers = ty + ", "; count = 1 }
+            if field.kind == 4 {
+                let open = lspIndex(detail, "(")
+                let close = lspLastIndex(detail, ")")
+                if open < 0 || close <= open || lspContains(lspSlice(detail, 0, open), "<") { continue }
+                if field.arity > 1 { continue }
+                let param = lspTrim(lspSlice(detail, open + 1, close))
+                if param != "" {
+                    if field.arity < 0 && lspContains(param, ",") { continue }
+                    receivers = receivers + Completion.resultType(param) + ", "
+                    count = count + 1
+                }
+            }
+            let model = "Property" + lspInt(count)
+            item.detail = model + "<" + receivers + result + ">"
+            item.importPath = referenceImport(facts, model)
+            items.push(item)
+        }
     }
 
     public method staticMembers(facts: FileFacts, request: Completion, name: string, items: CompletionItem[], documents: Document[], modules: Document[]): unit {
@@ -207,6 +290,8 @@ class DeepCompletion {
             while j < target.members.len() {
                 let s = lspSymbolAt(target.symbols, target.members[j])
                 if s.name == parts[i] && accessible(s, target.external, false) && ((s.kind == 3 && invoked[i] == false) || (invoked[i] && nullary(s))) {
+                    if s.owner != target.index && ty != "Flow<int>" && ty != "Flow<int32>" { return "" }
+                    if s.flowExtension && acceptsFlow(facts, target, ty) == false { return "" }
                     next = Completion.resultType(query.memberDetail(target.symbols[target.index].detail, ty, s.detail, ""))
                     break
                 }
@@ -260,6 +345,21 @@ class DeepCompletion {
         if queue.len() >= 128 { request.truncated = true }
     }
 
+    private method acceptsFlow(facts: FileFacts, target: CompletionOwner, instance: string): bool {
+        var i = 0
+        while i < facts.imports.len() {
+            let path = facts.imports[i].path
+            if path == "moilang.library.flow.Flow" || path == "moilang.library.flow" {
+                let types = MemberTypes()
+                types.bind(target.symbols[target.index].detail, instance)
+                if types.values.len() == 0 { return target.symbols[target.index].name == "IntArray" }
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
     public method search(facts: FileFacts, request: Completion, items: CompletionItem[], member: bool, instance: string, documents: Document[], modules: Document[]): unit {
         let query = Query()
         contextOwner = facts.enclosingOwner(request.start)
@@ -280,6 +380,8 @@ class DeepCompletion {
                 i = i + 1
                 if path.depth > 0 { examined = examined + 1 }
                 if accessible(s, target.external, false) == false || s.name == "_" || lspContains(path.ancestors, "/" + key) { continue }
+                if s.owner != target.index && path.instance != "Flow<int>" && path.instance != "Flow<int32>" { continue }
+                if s.flowExtension && acceptsFlow(facts, target, path.instance) == false { continue }
                 let label = path.label + s.name
                 let detail = query.memberDetail(target.symbols[target.index].detail, path.instance, s.detail, "")
                 var group = query.score(s.name, request.prefix)
@@ -316,5 +418,8 @@ class DeepCompletion {
         }
         var i = 0
         while i < best.len() { items.push(best[i]); i = i + 1 }
+        if member && (queue.len() > 0 || instance == "bool" || instance == "int" || lspStarts(instance, "int") || lspStarts(instance, "uint")) {
+            Receiver.reflectionItems(items, request.prefix)
+        }
     }
 }

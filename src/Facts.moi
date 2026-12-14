@@ -31,6 +31,8 @@ class Diagnostic {
 // Symbol kinds: 1 function, 2 struct, 3 field, 4 method, 5 class, 6 trait,
 // 7 enum, 8 interface, 9 enum variant. owner is -1 for a top-level name.
 class Symbol {
+    public var schedulesTask: bool = false
+    public var flowExtension: bool = false
     public var implName: string = ""
     public var isConstructor: bool = false
     public var arity: int = -1

@@ -421,7 +421,7 @@ class Server {
                 let items = query.collect(facts, line, character, selection, documents, modules)
                 let prefix = selection.prefix
                 let dot = facts.tokenBefore(selection.start)
-                if dot < 0 || facts.tokens[dot].kind != 26 {
+                if (dot < 0 || facts.tokens[dot].kind != 26) && Completion.referenceAt(facts, dot) == false {
                     incomplete = prefix == ""
                     Library.suggest(modules, facts, prefix, items)
                     addForeignItems(document, prefix, items)

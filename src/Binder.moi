@@ -73,6 +73,10 @@ class Binder {
         let name = tokenAt(index)
         index = index + 1
         index = skipAngles(index)
+        if typeKind == 5 && kindAt(index) == 23 {
+            index = skipType(index + 1)
+            while kindAt(index) == 25 { index = skipType(index + 1) }
+        }
         let header = skipUntilBrace(index)
         index = header
         let symbol = addSymbol(typeKind, lspTokenText(facts, name), name.start, name.length, keyword.start, currentOwner())
@@ -209,6 +213,7 @@ class Binder {
         symbol.doc = leadingDoc(keyword.start)
         symbol.isConstructor = initializing
         symbol.isStatic = modifier(at, 64)
+        symbol.schedulesTask = modifier(at, 54) || modifier(at, 56)
         symbol.isPrivate = modifier(at, 61) || modifier(at, 77)
         let scope = pushScope(name.start)
         if kindAt(index) == 17 {
@@ -665,7 +670,7 @@ class Binder {
                 cursor = cursor + 1
             } else if kind == 1 {
                 let word = lspTokenText(facts, tokenAt(cursor))
-                if word == "abstract" || word == "data" || word == "final" || word == "open" || word == "internal" || word == "unsafe" || word == "sealed" {
+                if (word == "override" && kindAt(cursor + 1) == 60) || word == "abstract" || word == "data" || word == "final" || word == "open" || word == "internal" || word == "unsafe" || word == "sealed" {
                     cursor = cursor + 1
                 } else {
                     break
