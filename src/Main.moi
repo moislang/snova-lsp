@@ -1,7 +1,7 @@
 package mois.lsp
 
-import builtin.io.console
-import builtin.runtime
+import moilang.library.io.Console
+import moilang.library.runtime.Runtime
 
 func main(): int {
     if Runtime.argumentCount() > 0 && Runtime.argument(0) == "--self-test" {

@@ -13,6 +13,16 @@ class DiagnosticRanges {
             DiagnosticRanges.arguments(facts, item)
             return
         }
+        if item.code == 4033 {
+            let path = lspPart(facts.bytes, item.start, item.end)
+            if path == "builtin.io.console" { item.replacement = "moilang.library.io.Console" }
+            else if path == "builtin.runtime" { item.replacement = "moilang.library.runtime.Runtime" }
+            else if path == "builtin.memory" || lspStarts(path, "builtin.memory.") {
+                item.replacement = "moilang.library" + lspSlice(path, 7, lspSize(path))
+            }
+            if item.replacement != "" { item.message = "Replace import '" + path + "' with '" + item.replacement + "'." }
+            return
+        }
         if item.code == 4027 {
             let name = lspPart(facts.bytes, item.start, item.end)
             item.message = "Unknown type '" + name + "'. Declare it or import its package."

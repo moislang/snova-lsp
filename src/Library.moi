@@ -6,16 +6,18 @@ class Library {
     public static method load(modules: Document[]): unit {
         if modules.len() > 0 { return }
         lspLibraryIndex(modules)
-        // These two intrinsic namespaces have no .moi declaration files.
-        Library.register(modules, "builtin.io.console", "builtin.io.console", "5Console ", "class Console {\npublic static method readln(): string {}\npublic static method print(text: string): unit {}\npublic static method println(text: string): unit {}\npublic static method printline(text: string): unit {}\n}")
-        Library.register(modules, "builtin.runtime", "builtin.runtime", "5Runtime ", "class Runtime {\npublic static method argumentCount(): int {}\npublic static method argument(index: int): string {}\npublic static method environment(name: string): string {}\npublic static method readText(path: string): string {}\npublic static method writeText(path: string, text: string): bool {}\npublic static method fileExists(path: string): bool {}\n}")
+        // These intrinsic namespaces have no .moi declaration files.
+        Library.register(modules, "moilang.library.reflection.Reflection", "moilang.library.reflection.Reflection", "5Reflection ", "/// Compiler-resolved reflection over public declarations.\nclass Reflection {\n/// Returns the canonical name of the specialized type.\npublic static method typeOf<T>(): string {}\n/// Lists public field names in declaration order. Use comptime for to generate direct field reads.\npublic static method fieldsOf<T>(): string[] {}\n/// Lists public methods excluding constructors.\npublic static method methodsOf<T>(): string[] {}\n/// Lists annotation names without their arguments.\npublic static method annotationsOf<T>(): string[] {}\n/// Tests whether T implements the given contract.\npublic static method implements<T, U>(): bool {}\n/// Returns the payload width in bytes, excluding tags and referenced storage.\npublic static method sizeOf<T>(): int {}\n/// Tests a public field name. Runtime names require @Reflect.\npublic static method hasField<T>(name: string): bool {}\n/// Reads a public scalar on an @Reflect type or returns fallback on a missing or incompatible field.\npublic static method get<T, U>(value: T, name: string, fallback: U): U {}\n}", "")
+        Library.register(modules, "moilang.library.io.Console", "moilang.library.io.Console", "5Console ", "/// Reads standard input and writes standard output.\nclass Console {\n/// Reads one line from standard input. Removes LF or CRLF and preserves spaces.\n/// @return The line, or an empty string for a blank line or end of input.\n/// @example let name = Console.readln()\npublic static method readln(): string {}\n/// Writes text without a trailing newline.\n/// @param text Text to write.\npublic static method print(text: string): unit {}\n/// Writes text followed by a newline.\n/// @param text Text to write.\npublic static method println(text: string): unit {}\n/// Writes text followed by a newline. Alias of println.\n/// @param text Text to write.\npublic static method printline(text: string): unit {}\n}", "")
+        Library.register(modules, "moilang.library.runtime.Runtime", "moilang.library.runtime.Runtime", "5Runtime ", "/// Provides process, environment and file access.\nclass Runtime {\n/// Returns the number of command-line arguments.\npublic static method argumentCount(): int {}\n/// Reads a command-line argument.\n/// @param index Argument index or name.\npublic static method argument(index: int): string {}\n/// Reads an environment variable by name.\npublic static method environment(name: string): string {}\n/// Reads a file as text.\npublic static method readText(path: string): string {}\n/// Writes text to a file and reports success.\npublic static method writeText(path: string, text: string): bool {}\n/// Checks whether a file exists.\npublic static method fileExists(path: string): bool {}\n}", "")
     }
 
     // Each compact entry is a one-digit Symbol kind followed by a name.
     // Parse member signatures lazily, only for the requested receiver.
-    public static method register(modules: Document[], pkg: string, path: string, exports: string, headers: string): unit {
+    public static method register(modules: Document[], pkg: string, path: string, exports: string, headers: string, dependencies: string): unit {
         let entry = Document()
         entry.path = path
+        entry.dependencies = dependencies
         entry.facts.packageName = pkg
         entry.facts.source = headers
         let bytes = textBytes(exports)
@@ -34,7 +36,7 @@ class Library {
     }
 
     public static method internal(path: string): bool {
-        return path == "mois.compiler" || lspStarts(path, "mois.compiler.")
+        return path == "builtin" || lspStarts(path, "builtin.") || path == "mois.compiler" || lspStarts(path, "mois.compiler.")
     }
 
     public static method loadMembers(entry: Document): unit {
@@ -90,6 +92,11 @@ class Library {
                 let score = Query.matchName(symbol.name, needle)
                 if score == 0 || (score == 2 && needle.len() < 2 && available == false) { continue }
                 if query.hasItem(items, symbol.name) || query.findTop(facts, symbol.name) >= 0 { continue }
+                if entry.facts.bytes.len() == 0 && needle.len() > 0 {
+                    Library.loadMembers(entry)
+                    j = 0
+                    continue
+                }
                 let item = query.itemFor(symbol, score)
                 item.detail = entry.path
                 if available == false { item.importPath = entry.path }

@@ -327,7 +327,7 @@ func main(): int {
     result = complete_after(partial, "collections.")
     check("import path", result.get(path, {}).get("textEdit") == {
         "range": span(partial, "moilang.library.collections."), "newText": path})
-    builtin = "package demo\nimport builtin.runtime\nfunc main(): int { return Runtime.argumentCount() }\n"
+    builtin = "package demo\nimport moilang.library.runtime.Runtime\nfunc main(): int { return Runtime.argumentCount() }\n"
     change(13, builtin)
     runtime = complete_after(builtin, "Runtime.")
     check("runtime intrinsic", "argumentCount" in runtime and "additionalTextEdits" not in runtime["argumentCount"])
@@ -341,7 +341,7 @@ func main(): int {
     change(16, package_import)
     check("package import covers type", not fixes(package_import, "IntMap()") and
           "additionalTextEdits" not in complete_after(package_import, "let table = IntM")["IntMap"])
-    windows = "package demo\r\nimport builtin.runtime // cli\r\nfunc main(): int { return Reg }\r\n"
+    windows = "package demo\r\nimport moilang.library.runtime.Runtime // cli\r\nfunc main(): int { return Reg }\r\n"
     change(17, windows)
     regex_options = complete_after(windows, "return Reg")
     for label in ("Regex", "RegexProgram"):
@@ -352,7 +352,7 @@ func main(): int {
     pointer = "package demo\nfunc main(): int { return SoloP }\n"
     change(18, pointer)
     check("builtin type", complete_after(pointer, "SoloP")["SoloPointer"]["detail"] ==
-          "builtin.memory.pointer.SoloPointer")
+          "moilang.library.memory.pointer.SoloPointer")
     local_type = "package demo\nclass IntMap {}\nfunc main(): int { let t = IntMap() return 0 }\n"
     change(19, local_type)
     check("local type wins", not fixes(local_type, "IntMap()") and
@@ -410,7 +410,7 @@ func main(): int {
     edits = complete_after(example, "Cons")["Console"]["additionalTextEdits"]
     check("console quick fix and auto-import agree", len(quick) == 1 and
           quick[0]["edit"]["changes"][uri] == edits and len(edits) == 1 and
-          edits[0]["newText"] == "import builtin.io.console\n")
+          edits[0]["newText"] == "import moilang.library.io.Console\n")
     check("console method auto-import", complete_after(example, "Console.")["printline"]["additionalTextEdits"] == edits)
     fixed = example.replace("\n\n", "\n" + edits[0]["newText"] + "\n")
     check("console import clears diagnostic", change(36, fixed) == [] and not fixes(fixed, "Console"))
@@ -526,7 +526,7 @@ class User {
     check("constructor signature", sig["label"] == "User(id: int64)")
     errors = change(56, ctor.replace("User(42)", "User()"))
     check("constructor arity", any(d["code"] == 4006 and "expects 1 argument" in d["message"] for d in errors))
-    args = 'package demo\nimport builtin.runtime\nfunc main(): int { let t = Runtime.argument("type") return 0 }\n'
+    args = 'package demo\nimport moilang.library.runtime.Runtime\nfunc main(): int { let t = Runtime.argument("type") return 0 }\n'
     check("named argument", not change(57, args))
     errors = change(58, args.replace('"type"', 'true'))
     check("invalid runtime key", any(d["code"] == 4029 and "string key" in d["message"] for d in errors))
@@ -702,8 +702,8 @@ func main(): int {
     check("deep lexical tie break", [k for k in labels if k.endswith(".name")] ==
           ["item004.name", "item005.name", "item006.name"])
     runtime_source = """package com.aggitech
-import builtin.runtime
-import builtin.io.console
+import moilang.library.runtime.Runtime
+import moilang.library.io.Console
 
 func main() {
     let argType = Runtime.argument("type")
@@ -782,8 +782,8 @@ import moilang.library.collections.map.Map""").replace("    let result", """    
     change(106, eof)
     check("chain in unfinished block", "name" in complete_after(eof, "identity(box).get()."))
     console = """package com.aggitech
-import builtin.runtime
-import builtin.io.console
+import moilang.library.runtime.Runtime
+import moilang.library.io.Console
 
 func main() {
     let argType = Console.
@@ -877,7 +877,7 @@ func inspect(entry: Record): int {
             read_message()
 
     input_source = """package demo
-import builtin.io.console
+import moilang.library.io.Console
 func main(): int {
     let name = Console.readln()
     Console.println(name)
@@ -885,6 +885,13 @@ func main(): int {
 }
 """
     check("readln accepts no arguments", not change(115, input_source))
+    read_hover = at("hover", position(input_source, "readln()"))["contents"]["value"]
+    read_sig = at("signatureHelp", span(input_source, "Console.readln(")["end"])["signatures"][0]
+    read_item = complete_after(input_source, "Console.")["readln"]
+    check("Console documentation across LSP requests", "method readln(): string" in read_hover and
+          read_sig["label"] == "method readln(): string" and read_sig["parameters"] == [] and
+          "standard input" in read_hover and "standard input" in read_sig["documentation"]["value"] and
+          read_item["documentation"] == read_sig["documentation"])
     check("readln has string result", complete_after(input_source, "Console.")["readln"]["detail"]
           == "method readln(): string")
     partial = input_source.replace("Console.println(name)", "name.")
@@ -894,6 +901,95 @@ func main(): int {
     change(117, binary)
     check("camelCase builtin completion", "readBytes" in complete_after(binary, "readB"))
     check("byte array completion", "len" in complete_after(binary, "name."))
+    byte_sig = at("signatureHelp", span(binary, "readBytes(")["end"])["signatures"][0]
+    check("readBytes documentation", "file" in byte_sig["documentation"]["value"] and
+          "path" in byte_sig["parameters"][0]["documentation"]["value"])
+    if os.path.isfile(os.path.join(fixtures, "projects/meta/Main.moi")):
+        meta = """package example
+import moilang.library.meta.MetaRecord
+import moilang.library.meta.MoiSource
+func main(): int {
+    let fields = MetaRecord()
+    fields.addField("id", "int")
+    let source = MoiSource.emitStruct("Entry", fields)
+    return 0
+}
+"""
+        change(118, meta)
+        sig = at("signatureHelp", span(meta, 'fields.addField("id", ')["end"])["signatures"][0]
+        check("indexed parameter documentation", 'Simple type identifier, such as "string"' in
+              sig["parameters"][1]["documentation"]["value"])
+        check("indexed instance hover", "Adds one field" in at("hover", position(meta, "addField("))["contents"]["value"])
+        check("indexed class hover", "ordered description" in at("hover", position(meta, "MetaRecord()"))["contents"]["value"])
+        check("indexed block documentation", "in insertion order" in
+              complete_after(meta, "MoiSource.")["emitStruct"]["documentation"]["value"])
+    for v, (old, new) in enumerate([
+            ("builtin.io.console", "moilang.library.io.Console"),
+            ("builtin.runtime", "moilang.library.runtime.Runtime"),
+            ("builtin.memory.pointer.SoloPointer", "moilang.library.memory.pointer.SoloPointer")], 119):
+        legacy = "package demo\nimport " + old + "\nfunc main(): int { return 0 }\n"
+        errors = change(v, legacy)
+        check("reject old namespace " + old, len(errors) == 1 and errors[0]["code"] == 4033 and
+              errors[0]["range"] == span(legacy, old))
+        check("replace old import " + old, fixes(legacy, old)[0]["edit"]["changes"][uri] ==
+              [{"range": span(legacy, old), "newText": new}])
+        check("no retired completion " + old, not complete_after(legacy, "import builtin."))
+    paths = "package demo\nimport moilang.library.\n"
+    change(122, paths)
+    suggestions = complete_after(paths, "import moilang.library.")
+    check("standard class paths", {"moilang.library.io.Console", "moilang.library.runtime.Runtime",
+          "moilang.library.memory.pointer.SoloPointer"} <= suggestions.keys())
+    if os.path.isfile(os.path.join(fixtures, "projects/flow/Main.moi")):
+        reflection = """package demo
+import moilang.library.reflection.Reflection
+class Entry { public var name: string }
+func main(): int {
+    let names = Reflection.fieldsOf<Entry>()
+    return names.len()
+}
+"""
+        check("reflection analysis", not change(123, reflection))
+        methods = complete_after(reflection, "Reflection.")
+        check("reflection queries", {"typeOf", "fieldsOf", "methodsOf", "annotationsOf",
+              "implements", "sizeOf", "hasField", "get"} <= methods.keys())
+        check("reflection documentation", "comptime for" in methods["fieldsOf"]["documentation"]["value"])
+        check("reflection hover", "public field names" in at("hover", position(reflection, "fieldsOf"))["contents"]["value"])
+        flow = """package demo
+import moilang.library.flow.Flow
+func main(): int {
+    let data = Flow.from([1,2]).limit(1)
+    return data.sum()
+}
+"""
+        check("flow analysis", not change(124, flow))
+        options = complete_after(flow, "data.")
+        check("flow operations", {"filter", "map", "sum", "parallelForEach"} <= options.keys() and "branch" not in options)
+        check("parallel documentation", "isolated chunks" in options["parallelForEach"]["documentation"]["value"])
+        runtime_query = reflection.replace("let names = Reflection.fieldsOf<Entry>()",
+                                           'let key = "name"\n    let names = Reflection.hasField<Entry>(key)').replace("return names.len()", "return 0")
+        check("reflection opt-in diagnostic", any(d["code"] == 4035 for d in change(125, runtime_query)))
+        check("annotated reflection", not change(126, runtime_query.replace("class Entry", "@Reflect\nclass Entry")))
+        collected = """package demo
+import moilang.library.flow.Flow
+import moilang.library.collections.array.Array
+func main(): int {
+    let source = Array<int>()
+    let list = Flow.fromList(source).distinct().sorted().toList()
+    return list.count()
+}
+"""
+        check("Flow collection analysis", not change(127, collected))
+        check("Flow sources", {"fromList", "fromQueue", "fromSet", "fromValues"} <=
+              complete_after(collected, "Flow.").keys())
+        check("Flow collectors", {"toList", "toSet", "toMap"} <=
+              complete_after(collected, "Flow.fromList(source).").keys())
+        check("Flow list receiver", "append" in complete_after(collected, "list."))
+        partial_header = """package demo
+public static method keys<V>(data: Tree<V>): Flow {}
+public method forEach(sink: IntConsumer): int {}
+"""
+        check("recover incomplete generic declarations", bool(change(128, partial_header)))
+        check("collection analysis after recovery", not change(129, collected))
     other_uri = uri
     from pathlib import Path
     uri = (Path(root) / "src/Main.moi").as_uri()

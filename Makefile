@@ -4,7 +4,7 @@ MOIL ?= moil
 MOIL_SOURCE ?= ../moil
 export MOIL MOIL_SOURCE
 SOURCES := $(wildcard src/*.moi runtime/*.moi)
-COMPILER_INPUTS := $(shell if test -f "$(MOIL_SOURCE)/bootstrap/compiler-modules.list"; then find "$(MOIL_SOURCE)/bootstrap/src" "$(MOIL_SOURCE)/bootstrap/runtime" "$(MOIL_SOURCE)/bootstrap/library" "$(MOIL_SOURCE)/bootstrap/builtin" -name '*.moi'; fi)
+COMPILER_INPUTS := $(shell if test -f "$(MOIL_SOURCE)/bootstrap/compiler-modules.list"; then find "$(MOIL_SOURCE)/bootstrap/src" "$(MOIL_SOURCE)/bootstrap/runtime" "$(MOIL_SOURCE)/bootstrap/library" -name '*.moi'; fi)
 
 .PHONY: all install run test check test-compiler test-install benchmark
 all: build/mois-lsp

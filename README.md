@@ -56,9 +56,9 @@ When Moil returns a whole line for error 3001, the server uses the compiler's na
 
 ## Standard library completion
 
-The build indexes classes, functions, interfaces, structs and traits from the selected Moil checkout under `bootstrap/library` and `bootstrap/builtin`. Member signatures are parsed on demand. The executable includes this snapshot and the intrinsic `Runtime` and `Console` APIs. No compiler process or library checkout is needed for completion. Rebuild to refresh the snapshot.
+The build indexes classes, functions, interfaces, structs and traits from the selected Moil checkout under `bootstrap/library`. Member signatures are parsed on demand. The executable includes this snapshot and the intrinsic `Runtime`, `Console` and `Reflection` APIs. No compiler process or library checkout is needed for completion. Rebuild to refresh the snapshot.
 
-The server links the compiler analysis API privately. Applications can import standard library packages, builtins and project dependencies. The namespace `mois.compiler` and its descendants are reserved. Moil reports `MOISL4028` for these imports, including imports of individual files.
+The server links the compiler analysis API privately. Applications can import standard library packages and project dependencies. Imports under `builtin.*` are rejected with MOISL4033. The namespace `mois.compiler` and its descendants are reserved. Moil reports `MOISL4028` for these imports, including imports of individual files.
 
 - Type `InMp` to find `IntMap` by abbreviation.
 - Prefix matches rank ahead of subsequence matches. Within each group, local variables and visible declarations rank ahead of new imports. Start typing to include functions outside the current scope.
@@ -66,17 +66,18 @@ The server links the compiler analysis API privately. Applications can import st
 - Type `IntM` and select `IntMap` to add `import moilang.library.collections.map.IntMap`. An existing package or type import is reused.
 - On an unresolved class name, use the editor's quick fix to insert the import. Complete a path directly after `import moilang.library.`.
 - For a variable of type `IntMap`, type `table.` to see its public methods.
+- Import `moilang.library.reflection.Reflection` and type `Reflection.` for static queries and the requirements for runtime reads. Import `moilang.library.flow.Flow` to explore integer pipelines after `Flow.from(values).`.
 
 Migrate existing `mois.library.*` imports to `moilang.library.*` and use the matching standard library checkout. To build the program, the compiler still needs the matching package sources on the project's search paths (such as `library.paths` for the standard library). Editor suggestions do not change project configuration.
 
 ## Required imports
 
-Use a Moil checkout with file-local import checks when building the server. Console output requires `import builtin.io.console` and Runtime calls require `import builtin.runtime` in each file that uses them. The LSP reports missing imports on the identifier. Accept a completion or use the import quick fix to add the declaration. Unresolved types in annotations are errors even when the variable is unused.
+Use a Moil checkout with file-local import checks when building the server. Console output requires `import moilang.library.io.Console` and Runtime calls require `import moilang.library.runtime.Runtime` in each file that uses them. The LSP reports missing imports on the identifier. Accept a completion or use the import quick fix to add the declaration. Unresolved types in annotations are errors even when the variable is unused.
 
 ```moi
 package com.aggitech
 
-import builtin.io.console
+import moilang.library.io.Console
 
 func main() {
     Console.printline("Olá!")
@@ -105,7 +106,7 @@ public func add(left: int, right: int): int {
 
 Use `@throws ErrorType description` for an error, `@see` for related APIs and `@deprecated` to suggest a replacement. An `@example` section extends to the next tag or the end of the comment. Examples are displayed as Moi code. The server never executes them.
 
-The Moil lexer already records these documentation comments. The server formats the attached text for hover, completion and signature help. Parameter hints use the matching `@param` entry. The generated standard library index contains signatures and does not include Moidoc text.
+The Moil lexer already records these documentation comments. The server formats the attached text for hover, completion and signature help. Parameter hints use the matching `@param` entry. The generated library index preserves attached Moidoc for public declarations. For example, typing `Console.readln(` shows the return type and line-ending behavior. Imported types and their members use the same import priorities as completion. Ambiguous types do not borrow documentation from another module.
 
 ## Class constructors and program arguments
 
@@ -117,8 +118,8 @@ constructor retains positional field initialization. A method named
 
 ```mois
 package demo
-import builtin.runtime
-import builtin.io.console
+import moilang.library.runtime.Runtime
+import moilang.library.io.Console
 
 class User {
     id: int64
@@ -207,7 +208,7 @@ A class name exposes static methods. An instance exposes fields and
 instance methods, including methods from an `impl` in the class file.
 Constructors are excluded from selectors. Private members are visible
 only inside their owner. For example, `Console.` offers `print`,
-`printline`, `println` and `readln`. With `import builtin.io.console`,
+`printline`, `println` and `readln`. With `import moilang.library.io.Console`,
 `let name = Console.readln()` reads one line as a string. File input
 uses `readBytes(path)` and returns a byte array.
 

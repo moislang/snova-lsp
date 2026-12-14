@@ -1,12 +1,13 @@
 package mois.lsp
 
-import builtin.runtime
+import moilang.library.runtime.Runtime
 
 class Document {
     public var uri: string = ""
     public var path: string = ""
     public var version: int = 0
     public var opened: bool = false
+    public var dependencies: string = ""
     public var indexedSiblings: bool = false
     public var facts: FileFacts = FileFacts()
 }
@@ -308,6 +309,8 @@ class Server {
             return
         }
         let pos = params.find("position")
+        query.documents = documents
+        query.modules = modules
         let info = query.hover(document.facts, pos.find("line").number, pos.find("character").number)
         if info.found == false {
             Frames.write(Protocol.respond(id, "null"))
@@ -483,6 +486,8 @@ class Server {
             return
         }
         let pos = params.find("position")
+        query.documents = documents
+        query.modules = modules
         let span = query.signature(document.facts, pos.find("line").number, pos.find("character").number)
         if span.found == false {
             Frames.write(Protocol.respond(id, "null"))
@@ -573,8 +578,8 @@ class Server {
             if known.facts.packageName == document.facts.packageName && hasTop(known, name) { return }
             i = i + 1
         }
-        if (name == "print" || name == "println" || name == "printline" || name == "readln") && imported(document, "builtin.io.console") == false {
-            writeImportAction(writer, document, "builtin.io.console", true)
+        if (name == "print" || name == "println" || name == "printline" || name == "readln") && imported(document, "moilang.library.io.Console") == false {
+            writeImportAction(writer, document, "moilang.library.io.Console", true)
             return
         }
         var preferred = true
@@ -927,13 +932,34 @@ class Server {
 
     private method declarations(document: Document): string {
         var text = ""
+        // Signatures can mention generic types from another library file.
+        // Include their headers in analysis without adding imports to the buffer.
+        var included = ""
+        var pending = ""
         var i = 0
         while i < modules.len() {
             let entry = lspDocumentAt(modules, i)
             if entry.path != entry.facts.packageName && Library.available(document.facts, entry) && Library.referenced(document.facts, entry) {
                 text = text + "\n" + entry.facts.source
+                included = included + "/" + entry.path + "/"
+                pending = pending + entry.dependencies
             }
             i = i + 1
+        }
+        while pending != "" {
+            let paths = pending
+            pending = ""
+            i = 0
+            while i < modules.len() {
+                let entry = lspDocumentAt(modules, i)
+                let key = "/" + entry.path + "/"
+                if entry.path != entry.facts.packageName && lspContains(paths, key) && lspContains(included, key) == false {
+                    text = text + "\n" + entry.facts.source
+                    included = included + key
+                    pending = pending + entry.dependencies
+                }
+                i = i + 1
+            }
         }
         i = 0
         while i < documents.len() {
