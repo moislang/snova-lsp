@@ -69,6 +69,7 @@ class Protocol {
         writer.beginArray()
         writer.stringValue(".")
         writer.stringValue(":")
+        writer.stringValue("@")
         writer.endArray()
         writer.keyBool("resolveProvider", false)
         writer.endObject()

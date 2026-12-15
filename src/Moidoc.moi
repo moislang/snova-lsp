@@ -3,6 +3,46 @@ package mois.lsp
 // Moidoc uses the documentation spans emitted by the Moi lexer. A blank
 // parameter selects the complete document, otherwise only its @param entry.
 class Moidoc {
+    public static method tagged(raw: string): bool {
+        return lspStarts(raw, "//") && lspStarts(lspTrim(lspSlice(raw, 2, lspSize(raw))), "@")
+    }
+
+    // Only complete a tag at the beginning of a documentation line.
+    public static method complete(facts: FileFacts, offset: int, writer: JsonWriter): bool {
+        let token = facts.tokenBefore(offset)
+        if token < 0 || facts.tokens[token].kind != 100 || offset > lspTokenEnd(facts.tokens[token]) { return false }
+        let start = facts.tokens[token].start
+        let line = lspPart(facts.bytes, start, offset)
+        if lspStarts(line, "///") == false && Moidoc.tagged(line) == false { return false }
+        let marker = lspIndex(line, "@")
+        if marker < 0 { return false }
+        let prefix = lspTrim(lspSlice(line, 0, marker))
+        if prefix != "///" && prefix != "//" { return false }
+        let partial = lspSlice(line, marker, lspSize(line))
+        let tags = ["@param", "@return", "@returns", "@example", "@throws", "@deprecated", "@see", "@comment"]
+        let hints = ["Parameter name and description", "Return value", "Return value", "Usage example", "Error type and condition", "Replacement API", "Related declaration", "Additional notes"]
+        var end = offset
+        while end < lspTokenEnd(facts.tokens[token]) && TextCodec.isIdentCont(lspByte(facts.bytes, end)) { end = end + 1 }
+        var i = 0
+        while i < tags.len() {
+            if lspStarts(tags[i], partial) {
+                writer.beginObject()
+                writer.keyString("label", tags[i])
+                writer.keyInt("kind", 14)
+                writer.keyString("detail", hints[i])
+                writer.key("textEdit")
+                writer.beginObject()
+                writer.key("range")
+                Protocol.writeRange(writer, facts, start + marker, end)
+                writer.keyString("newText", tags[i])
+                writer.endObject()
+                writer.endObject()
+            }
+            i = i + 1
+        }
+        return true
+    }
+
     public static method render(raw: string, parameter: string): string {
         if raw == "" { return "" }
         var body = lspTrim(raw)
@@ -18,13 +58,15 @@ class Moidoc {
             var line = lspTrim(lines[i])
             i = i + 1
             if lspStarts(line, "///") { line = lspTrim(lspSlice(line, 3, lspSize(line))) }
+            else if Moidoc.tagged(line) { line = lspTrim(lspSlice(line, 2, lspSize(line))) }
             else if lspStarts(line, "*") { line = lspTrim(lspSlice(line, 1, lspSize(line))) }
             if lspStarts(line, "@") {
                 if example { result = result + "\n```"; example = false }
                 selected = false
                 var split = lspIndex(line, " ")
                 if split < 0 { split = lspSize(line) }
-                let tag = lspSlice(line, 1, split)
+                var tag = lspSlice(line, 1, split)
+                if lspEnds(tag, ":") { tag = lspSlice(tag, 0, lspSize(tag) - 1) }
                 let text = lspTrim(lspSlice(line, split + 1, lspSize(line)))
                 if tag == "param" || tag == "throws" {
                     var space = lspIndex(text, " ")
@@ -39,10 +81,11 @@ class Moidoc {
                         line = "**" + title + "** `" + name + "` — " + desc
                     }
                 } else if tag == "return" || tag == "returns" { line = "**Returns** " + text }
+                else if tag == "comment" { line = text }
                 else if tag == "deprecated" { line = "**Deprecated** " + text }
                 else if tag == "see" { line = "**See also** " + text }
                 else if tag == "example" && parameter == "" {
-                    line = "**Example**\n\n```mois"
+                    line = "**Example**\n\n```moislang"
                     if text != "" { line = line + "\n" + text }
                     example = true
                 }

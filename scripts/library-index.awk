@@ -41,7 +41,7 @@ FNR == 1 {
     sub(/^.*\//, "", file)
     sub(/\.moi$/, "", file)
 }
-block || /^[ \t]*\/\/\// || /^[ \t]*\/\*\*/ {
+block || /^[ \t]*\/\/[ \t]*@/ || /^[ \t]*\/\/\// || /^[ \t]*\/\*\*/ {
     if (!block && $0 ~ /^[ \t]*\/\*\*/) block = 1
     pending = pending quoted($0)
     if (block && /\*\//) block = 0

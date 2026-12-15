@@ -893,7 +893,7 @@ class Binder {
             let comment = tokenAt(found)
             if lspLine(facts, boundary) > lspLine(facts, comment.end()) + 1 { break }
             let raw = lspTokenText(facts, comment)
-            if lspStarts(raw, "///") == false && lspStarts(raw, "/**") == false { break }
+            if lspStarts(raw, "///") == false && lspStarts(raw, "/**") == false && Moidoc.tagged(raw) == false { break }
             if end < 0 { end = comment.end() }
             boundary = comment.start
             found = found - 1

@@ -64,6 +64,7 @@ The server links the compiler analysis API privately. Applications can import st
 - Prefix matches rank ahead of subsequence matches. Within each group, local variables and visible declarations rank ahead of new imports. Start typing to include functions outside the current scope.
 - Clients that advertise snippet support can insert a function or method call with the cursor between the parentheses. Existing parentheses are preserved.
 - Type `IntM` and select `IntMap` to add `import moilang.library.collections.map.IntMap`. An existing package or type import is reused.
+- On a missing method diagnostic (4012), place the cursor on the interface name in `class Car : Automobile` and choose **Implement 'beep' from 'Automobile'**. The quick fix inserts a public override with the declared signature and a TODO. Complete the body, including any required return value. If a method with that name already exists, correct its signature manually.
 - On an unresolved class name, use the editor's quick fix to insert the import. Complete a path directly after `import moilang.library.`.
 - For a variable of type `IntMap`, type `table.` to see its public methods.
 - Type `User::` or `user::` for typed class and property references. Completion shows the receiver and result types and adds the matching `moilang.library.reflection` import. Use `User::name.getter()` as a Flow mapper.

@@ -417,7 +417,7 @@ class Server {
             let facts = lspSnapshot(document)
             let selection = Completion()
             selection.select(facts, offset)
-            if query.insideTrivia(facts, offset) == false && selection.defining(facts) == false && Library.importItems(modules, writer, facts, offset) == false {
+            if Moidoc.complete(facts, offset, writer) == false && query.insideTrivia(facts, offset) == false && selection.defining(facts) == false && Library.importItems(modules, writer, facts, offset) == false {
                 let items = query.collect(facts, line, character, selection, documents, modules)
                 let prefix = selection.prefix
                 let dot = facts.tokenBefore(selection.start)
@@ -545,7 +545,13 @@ class Server {
             var i = 0
             while i < document.facts.diagnostics.len() {
                 let issue = lspDiagnosticAt(document.facts.diagnostics, i)
-                if issue.replacement != "" && offset < issue.end && (limit > issue.start || offset == issue.start) {
+                if offset >= issue.end || (limit <= issue.start && offset != issue.start) {
+                    i = i + 1
+                    continue
+                }
+                if issue.code == 4012 {
+                    writeImplementation(writer, document, issue)
+                } else if issue.replacement != "" {
                     writeFix(writer, document, "Replace with '" + issue.replacement + "'", true, issue.start, issue.end, issue.replacement)
                 }
                 i = i + 1
@@ -557,6 +563,88 @@ class Server {
         }
         writer.endArray()
         Frames.write(Protocol.respond(id, writer.text()))
+    }
+
+    private method writeImplementation(writer: JsonWriter, document: Document, issue: Diagnostic): unit {
+        let facts = lspSnapshot(document)
+        let ref = facts.tokenBefore(issue.start + 1)
+        if ref < 0 || facts.tokens[ref].kind != 1 { return }
+        let name = lspTokenText(facts, facts.tokens[ref])
+        let query = Query()
+        var source = lspSnapshot(document)
+        var contract = query.findTop(source, name)
+        if contract < 0 {
+            let index = DeepCompletion.preferred(facts, name, documents, modules)
+            if index < 0 { return }
+            if index < documents.len() { source = lspSnapshot(documents[index]) }
+            else { source = lspSnapshot(modules[index - documents.len()]) }
+            contract = query.findTop(source, name)
+        }
+        if contract < 0 || (source.symbols[contract].kind != 8 && source.symbols[contract].kind != 6) { return }
+
+        // The compiler reports both missing and incompatible methods as 4012.
+        // Only insert a unique signature when the class has no such member.
+        var member = -1
+        var i = 0
+        while i < source.symbols.len() {
+            let candidate = lspSymbolAt(source.symbols, i)
+            if candidate.owner == contract && candidate.kind == 4 && lspContains(issue.message, "'" + candidate.name + "'") {
+                if member >= 0 || candidate.isStatic || candidate.isPrivate { return }
+                member = i
+            }
+            i = i + 1
+        }
+        if member < 0 { return }
+        let required = lspSymbolAt(source.symbols, member)
+        var owner = -1
+        i = 0
+        while i < facts.symbols.len() {
+            let symbol = lspSymbolAt(facts.symbols, i)
+            if symbol.kind == 5 && symbol.start < issue.start && issue.start < symbol.rangeEnd { owner = i }
+            i = i + 1
+        }
+        if owner < 0 { return }
+        i = 0
+        while i < facts.symbols.len() {
+            if facts.symbols[i].owner == owner && facts.symbols[i].name == required.name { return }
+            i = i + 1
+        }
+        let close = facts.tokenBefore(facts.symbols[owner].rangeEnd)
+        if close <= ref || facts.tokens[close].kind != 20 { return }
+        var open = ref + 1
+        while open < close && facts.tokens[open].kind != 19 { open = open + 1 }
+        if open >= close { return }
+        var signature = required.detail
+        if facts.tokens[ref + 1].kind == 30 {
+            let instance = lspPart(facts.bytes, issue.start, facts.tokens[open].start)
+            signature = query.memberDetail(source.symbols[contract].detail, instance, signature, "")
+        }
+        if lspEnds(signature, ")") { signature = signature + ": unit" }
+        let at = facts.tokens[close].start
+        let edit = implementationText(facts, open, at, signature)
+        writeFix(writer, document, "Implement '" + required.name + "' from '" + name + "'", true, at, at, edit)
+    }
+
+    private method implementationText(facts: FileFacts, open: int, at: int, signature: string): string {
+        var newline = "\n"
+        if facts.lineStarts.len() > 1 && facts.lineStarts[1] >= 2 && facts.bytes[facts.lineStarts[1] - 2] == 13 { newline = "\r\n" }
+        let start = facts.lineStarts[facts.lineIndex(at)]
+        var end = start
+        while end < at && (facts.bytes[end] == 32 || facts.bytes[end] == 9) { end = end + 1 }
+        let indent = lspPart(facts.bytes, start, end)
+        var prefix = ""
+        if end < at { prefix = newline + indent }
+        var step = "    "
+        let first = facts.tokens[open + 1].start
+        if first < at {
+            let leading = lspPart(facts.bytes, facts.lineStarts[facts.lineIndex(first)], first)
+            if lspTrim(leading) == "" && lspStarts(leading, indent) && leading != indent {
+                step = lspSlice(leading, lspSize(indent), lspSize(leading))
+            }
+        }
+        let body = indent + step
+        return prefix + step + "public override " + signature + " {" + newline +
+            body + step + "// TODO: implement" + newline + body + "}" + newline + indent
     }
 
     private method wantsFix(context: JsonValue): bool {
@@ -596,8 +684,9 @@ class Server {
         while docIndex < documents.len() {
             let other = lspDocumentAt(documents, docIndex)
             let packageName = other.facts.packageName
-            if other.uri != document.uri && packageName != "" && Library.internal(packageName) == false && packageName != document.facts.packageName && imported(document, packageName) == false && hasTop(other, name) {
-                writeImportAction(writer, document, packageName, preferred)
+            let importPath = sourceImportPath(other)
+            if other.uri != document.uri && packageName != "" && importPath != "" && Library.internal(packageName) == false && packageName != document.facts.packageName && imported(document, packageName) == false && imported(document, importPath) == false && hasTop(other, name) {
+                writeImportAction(writer, document, importPath, preferred)
                 preferred = false
             }
             docIndex = docIndex + 1
@@ -984,16 +1073,17 @@ class Server {
                 while index < document.facts.symbols.len() && items.len() < 200 {
                     let symbol = lspSymbolAt(document.facts.symbols, index)
                     if symbol.owner < 0 && symbol.isPrivate == false && query.score(symbol.name, prefix) > 0 && query.hasItem(items, symbol.name) == false {
-                        var needsImport = imported(origin, document.facts.packageName) == false
+                        let importPath = sourceImportPath(document)
+                        var needsImport = imported(origin, document.facts.packageName) == false && imported(origin, importPath) == false
                         if symbol.kind != 1 {
                             let preferred = DeepCompletion.preferred(origin.facts, symbol.name, documents, [])
                             if preferred != -1 && preferred != docIndex { index = index + 1; continue }
                             needsImport = preferred == -1
                         }
                         let item = query.itemFor(symbol, query.score(symbol.name, prefix))
-                        item.detail = document.facts.packageName
+                        item.detail = importPath
                         if needsImport && document.facts.packageName != "" && document.facts.packageName != origin.facts.packageName {
-                            item.importPath = document.facts.packageName
+                            item.importPath = importPath
                         }
                         items.push(item)
                     }
@@ -1055,6 +1145,17 @@ class Server {
             docIndex = docIndex + 1
         }
         return found
+    }
+
+    // Imports for source declarations name the package plus the source file's
+    // type, matching the compiler's `package.Type` import resolution.
+    private method sourceImportPath(document: Document): string {
+        let slash = lspLastIndex(document.path, "/")
+        var fileName = lspSlice(document.path, slash + 1, lspSize(document.path))
+        let extension = lspLastIndex(fileName, ".")
+        if extension > 0 { fileName = lspSlice(fileName, 0, extension) }
+        if document.facts.packageName == "" || fileName == "" { return "" }
+        return document.facts.packageName + "." + fileName
     }
 
     private method imported(document: Document, packageName: string): bool {

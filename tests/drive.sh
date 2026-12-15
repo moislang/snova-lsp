@@ -327,6 +327,26 @@ func main(): int {
     result = complete_after(partial, "collections.")
     check("import path", result.get(path, {}).get("textEdit") == {
         "range": span(partial, "moilang.library.collections."), "newText": path})
+    # Source imports include the declared package and the .moi file stem.
+    user_uri = "file:///tmp/models/User.moi"
+    notify("textDocument/didOpen", {"textDocument": {
+        "uri": user_uri, "version": 1,
+        "text": "package com.aggitech.model\npublic class User { public var id: string }\n",
+    }})
+    read_message()
+    user_consumer = "package com.aggitech.service\nfunc main(): int { let user = User(); return 0 }\n"
+    change(19, user_consumer)
+    user_completion = complete_after(user_consumer, "User")['User']
+    user_edits = user_completion.get("additionalTextEdits", [])
+    check("source auto-import uses declared package and file name",
+          len(user_edits) == 1 and user_edits[0]["newText"] == "import com.aggitech.model.User\n" and
+          user_completion.get("detail") == "com.aggitech.model.User")
+    user_actions = fixes(user_consumer, "User")
+    check("source quick fix uses declared package and file name",
+          len(user_actions) == 1 and user_actions[0]["edit"]["changes"][uri] == user_edits)
+    user_imported = user_consumer.replace("package com.aggitech.service", "package com.aggitech.service\nimport com.aggitech.model.User")
+    check("source import resolves in diagnostics", not change(20, user_imported))
+
     builtin = "package demo\nimport moilang.library.runtime.Runtime\nfunc main(): int { return Runtime.argumentCount() }\n"
     change(13, builtin)
     runtime = complete_after(builtin, "Runtime.")
@@ -1077,9 +1097,97 @@ func main(): int {
     notify("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": car}})
     errors = read_message()["params"]["diagnostics"]
     check("missing sibling interface method", any(d["code"] == 4012 and "beep" in d["message"] and d["range"] == span(car, "Automobile") for d in errors))
-    check("implemented sibling interface", not change(2, car.replace("{}", "{ public override method beep(): unit {} }")))
-    for version, keyword in enumerate(("implements", "extends"), 3):
+    actions = fixes(car, "Automobile")
+    check("implement sibling method", len(actions) == 1 and actions[0]["kind"] == "quickfix"
+          and actions[0]["isPreferred"] and "beep" in actions[0]["title"])
+    if actions:
+        edit, = actions[0]["edit"]["changes"][uri]
+        point = position(car, "}")
+        check("insert inside class", edit["range"] == {"start": point, "end": point}
+              and "public override method beep(): unit {" in edit["newText"])
+        implemented = car.replace("}", edit["newText"] + "}")
+        check("applied implementation clears diagnostic", not change(2, implemented))
+        check("no repeat implementation", not fixes(implemented, "Automobile"))
+    wrong = car.replace("{}", "{ public override method beep(value: int): unit {} }")
+    change(3, wrong)
+    check("avoid duplicate incompatible method", not fixes(wrong, "Automobile"))
+    for version, keyword in enumerate(("implements", "extends"), 4):
         check("reject " + keyword, any(d["code"] == 4036 for d in change(version, car.replace(":", keyword))))
+    local = ("package cars\r\ninterface Alarm { method ring(times: int, loud: bool): unit; }\r\n"
+             "class Clock : Alarm {\r\n    public method stop(): unit {}\r\n}\r\n")
+    errors = change(6, local)
+    caret = position(local, "Alarm {\r")
+    caret["character"] += 2
+    actions = at("codeAction", caret, range={"start": caret, "end": caret},
+                 context={"diagnostics": errors, "only": ["quickfix"]})
+    check("local contract at caret", len(actions) == 1)
+    if actions:
+        edit, = actions[0]["edit"]["changes"][uri]
+        check("copy parameters and CRLF", "public override method ring(times: int, loud: bool): unit {" in edit["newText"]
+              and "\n" not in edit["newText"].replace("\r\n", ""))
+        check("preserve existing class members", edit["range"]["start"] == {"line": 4, "character": 0}
+              and not change(7, local[:-3] + edit["newText"] + local[-3:]))
+    generic = ("package cars\nclass Box<T> { public var item: T }\n"
+               "interface Reader { method get(x: Box<int>): unit; }\n"
+               "class Test : Reader {\n\tpublic method stop(): unit {}\n}\n")
+    errors = change(8, generic)
+    actions = at("codeAction", errors[0]["range"]["start"], range=errors[0]["range"],
+                 context={"diagnostics": errors})
+    check("generic contract argument", len(actions) == 1)
+    if actions:
+        edit, = actions[0]["edit"]["changes"][uri]
+        check("preserve generic argument and tab indentation",
+              edit["newText"].startswith("\tpublic override method get(x: Box<int>): unit {\n\t\t")
+              and not change(9, generic[:-2] + edit["newText"] + generic[-2:]))
+    model = """package cars
+import moilang.library.collections.array.Array
+import moilang.library.collections.map.Map
+class Car {}
+//@example User(23)
+//@return User
+public class User {
+    cars: Array<Car>
+    index: Map<string, Array<Car>>
+}
+"""
+    change(10, model)
+    def hover_text(text, name):
+        return (at("hover", position(text, name)) or {}).get("contents", {}).get("value", "")
+    doc = hover_text(model, "User {")
+    check("compact tagged Moidoc", "**Example**" in doc and "User(23)" in doc and "**Returns** User" in doc)
+    doc = hover_text(model, "Array<Car>")
+    check("specialized library hover and fence", "```moislang\nclass Array<Car>" in doc and "Resizable" in doc)
+    check("nested library hover", "Map<string, Array<Car>>" in hover_text(model, "Map<string"))
+    check("inner generic excludes outer bracket", "class Array<Car>\n" in hover_text(model, "Array<Car>>"))
+    tagged = "package cars\n///@returns Car\n///@comment: Oi!\npublic class Car {}\n"
+    change(11, tagged)
+    doc = hover_text(tagged, "Car {")
+    check("Moidoc comment tag", "**Returns** Car" in doc and "Oi!" in doc and "@comment" not in doc)
+    tags = complete_after(tagged, "///@")
+    check("all Moidoc tags", set(tags) == {"@param","@return","@returns","@example","@throws","@deprecated","@see","@comment"})
+    check("Moidoc edit replaces marker and suffix", tags.get("@param", {}).get("textEdit") ==
+          {"range": span(tagged, "@returns"), "newText": "@param"})
+    check("Moidoc partial tag", set(complete_after(tagged, "///@ret")) == {"@return", "@returns"})
+    partial = "package cars\n    /// @"
+    change(12, partial)
+    check("Moidoc completion at EOF", "@example" in complete_after(partial, "/// @"))
+    poly = """package cars
+import moilang.library.collections.list.List
+import moilang.library.collections.list.ArrayList
+import moilang.library.collections.map.HashMap
+class Car {}
+func main(): int {
+    let cars: List<Car> = ArrayList<Car>()
+    cars.add(Car())
+    let ids = HashMap<int, string>((id: int) -> id)
+    ids.put(1, "a")
+    return cars.count()
+}
+"""
+    check("polymorphic library analysis", not change(13, poly))
+    check("specialized list interface hover", "interface List<Car>" in hover_text(poly, "List<Car>"))
+    check("specialized map class hover", "class HashMap<int, string>" in hover_text(poly, "HashMap<int"))
+    check("specialized list method", "value: Car" in hover_text(poly, "add(Car"))
     uri = other_uri
 
 shutdown = request("shutdown", None)

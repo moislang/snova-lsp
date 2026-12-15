@@ -103,7 +103,7 @@ class Query {
         let symbol = symbolAt(facts, offset)
         if symbol >= 0 {
             found = true
-            markdown = symbolMarkdown(facts, facts.symbols[symbol])
+            markdown = symbolMarkdown(facts, facts.symbols[symbol], -1)
         } else {
             let local = localAt(facts, offset)
             if local >= 0 {
@@ -115,14 +115,14 @@ class Query {
                     let item = lspIdentUseAt(facts.uses, use)
                     found = true
                     if item.targetKind == 1 {
-                        markdown = symbolMarkdown(facts, facts.symbols[item.targetIndex])
+                        markdown = symbolMarkdown(facts, facts.symbols[item.targetIndex], item.start)
                     } else if item.targetKind == 2 {
                         markdown = localMarkdown(facts.locals[item.targetIndex])
                     } else {
                         let foreign = imported(facts, item, "", false)
                         var label = item.name
-                        if foreign.found { label = foreign.label }
-                        markdown = "```mois\n" + label + "\n```"
+                        if foreign.found { label = hoverType(facts, item.start, foreign.label) }
+                        markdown = "```moislang\n" + label + "\n```"
                         if foreign.doc != "" { markdown = markdown + "\n\n" + Moidoc.render(foreign.doc, "") }
                     }
                 }
@@ -421,9 +421,36 @@ class Query {
         return "import " + path + newline
     }
 
-    private method symbolMarkdown(facts: FileFacts, symbol: Symbol): string {
-        var text = "```mois\n" + symbol.detail + "\n```"
-        if symbol.detail == "" { text = "```mois\n" + symbol.name + "\n```" }
+    // Read the complete type at this use, including the inner half of a >> token.
+    private method hoverType(facts: FileFacts, start: int, label: string): string {
+        if start < 0 || (lspStarts(label, "class ") == false && lspStarts(label, "struct ") == false &&
+            lspStarts(label, "interface ") == false && lspStarts(label, "trait ") == false) { return label }
+        let angle = lspIndex(label, "<")
+        var i = facts.tokenBefore(start + 1) + 1
+        if angle < 0 || i >= facts.tokens.len() || facts.tokens[i].kind != 30 { return label }
+        let first = facts.tokens[i].start
+        var depth = 0
+        while i < facts.tokens.len() {
+            let token = lspTokenAt(facts.tokens, i)
+            if token.kind == 19 || token.kind == 20 || token.kind == 24 { break }
+            if token.kind == 30 { depth = depth + 1 }
+            if token.kind == 31 || token.kind == 46 {
+                depth = depth - token.length
+                if depth <= 0 {
+                    let end = lspLastIndex(label, ">")
+                    if end <= angle { return label }
+                    return lspSlice(label, 0, angle) + lspPart(facts.bytes, first, token.end() + depth) +
+                        lspSlice(label, end + 1, lspSize(label))
+                }
+            }
+            i = i + 1
+        }
+        return label
+    }
+
+    private method symbolMarkdown(facts: FileFacts, symbol: Symbol, start: int): string {
+        var text = "```moislang\n" + hoverType(facts, start, symbol.detail) + "\n```"
+        if symbol.detail == "" { text = "```moislang\n" + symbol.name + "\n```" }
         if facts.packageName != "" { text = text + "\n\n`" + facts.packageName + "`" }
         if symbol.doc != "" { text = text + "\n\n" + Moidoc.render(symbol.doc, "") }
         return text
@@ -433,7 +460,7 @@ class Query {
         var label = "let"
         if local.kind == 11 { label = "var" }
         if local.kind == 12 { label = "param" }
-        var text = "```mois\n" + label + " " + local.name
+        var text = "```moislang\n" + label + " " + local.name
         if local.displayType != "" { text = text + ": " + local.displayType }
         else if local.typeName != "" { text = text + ": " + local.typeName }
         return text + "\n```"
