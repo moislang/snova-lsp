@@ -1,0 +1,31 @@
+#!/bin/bash
+# Run only after the manual build passes. Never force an update to master.
+set -euo pipefail
+[[ "$GITHUB_REF" == refs/heads/master && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+version=$1
+tag="v$version"
+existing=$(git tag --list "$tag")
+if [ -z "$existing" ]; then
+    python3 scripts/next-version.py "$version" >/dev/null
+fi
+printf '%s\n' "$version" > VERSION
+scripts/version "$tag" >/dev/null
+git add VERSION
+message="release: Mois LSP $tag (run $GITHUB_RUN_ID)"
+if [ -n "$existing" ]; then
+    # Retry after an atomic push succeeded but GitHub publication failed.
+    commit=$(git rev-parse "refs/tags/$tag^{commit}")
+    [[ "$(git log -1 --format=%s "$commit")" == "$message" &&
+       "$(git rev-parse "$commit^")" == "$GITHUB_SHA" &&
+       "$(git rev-parse "$commit^{tree}")" == "$(git write-tree)" ]] || exit 1
+else
+    [[ "$(git ls-remote origin refs/heads/master | cut -f1)" == "$GITHUB_SHA" ]] ||
+        { echo 'master changed during the build. Start a new release.' >&2; exit 1; }
+    git config user.name "$GITHUB_ACTOR"
+    git config user.email "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"
+    git commit -m "$message" -- VERSION
+    git tag -a "$tag" -m "Mois LSP $version"
+    git push --atomic origin HEAD:refs/heads/master "refs/tags/$tag"
+    commit=$(git rev-parse HEAD)
+fi
+echo "commit=$commit" >> "$GITHUB_OUTPUT"

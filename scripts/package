@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+scripts/version "$@" >/dev/null
+lipo build/mois-lsp -verify_arch arm64
+build/mois-lsp --self-test
+mkdir -p dist
+archive=mois-lsp-darwin-aarch64.tar.gz
+COPYFILE_DISABLE=1 tar -czf "dist/$archive" LICENSE NOTICE VERSION -C build mois-lsp MOIL-NOTICE BOOTSTRAP-NOTICE
+cd dist
+shasum -a 256 "$archive" > SHA256SUMS

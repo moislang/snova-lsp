@@ -9,7 +9,7 @@ COMPILER_INPUTS := $(shell if test -f "$(MOIL_SOURCE)/bootstrap/compiler-modules
 .PHONY: all install run test check test-compiler test-install benchmark
 all: build/mois-lsp
 
-build/mois-lsp: scripts/build-server scripts/library-index.awk $(SOURCES) $(COMPILER_INPUTS) $(wildcard $(MOIL_SOURCE)/bootstrap/*-modules.list)
+build/mois-lsp: VERSION scripts/version scripts/build-server scripts/library-index.awk $(SOURCES) $(COMPILER_INPUTS) $(wildcard $(MOIL_SOURCE)/bootstrap/*-modules.list)
 	@scripts/build-server >&2
 
 install: build/mois-lsp
@@ -26,7 +26,8 @@ test: build/mois-lsp
 test-compiler: export MOIL_FIXTURES = $(MOIL_SOURCE)/bootstrap/fixtures
 test-compiler: test
 
-test-install:
+test-install: build/mois-lsp
+	@scripts/package
 	sh tests/install.sh
 
 check: test

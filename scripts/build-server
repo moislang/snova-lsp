@@ -9,6 +9,7 @@ if [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
 fi
 case "$tool" in /*) ;; *) tool="$PWD/$tool";; esac
 cd "$root"
+version=$(scripts/version)
 mkdir -p build
 stage=$(mktemp -d "$root/build/server.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -29,6 +30,7 @@ awk '/let text = Host.readFile\(path\)/ {
     echo 'package mois.lsp'
     echo 'import moilang.library.io.Console'
     echo 'import moilang.library.runtime.Runtime'
+    printf 'func serverVersion(): string { return "%s" }\n' "$version"
     while IFS='|' read -r source role third fourth; do
         if [ "$third" = native ] || [ "$fourth" = native ]; then
             # Link the analysis pipeline only. No compiler driver, CLI, VM
@@ -58,4 +60,6 @@ as -arch arm64 server.s -o server.o
 sdk=$(xcrun --show-sdk-version)
 ld -arch arm64 -platform_version macos "$sdk" "$sdk" -syslibroot "$(xcrun --show-sdk-path)" -lSystem -e _main server.o -o mois-lsp
 ./mois-lsp --self-test
+cp "$compiler/NOTICE" "$root/build/MOIL-NOTICE"
+cp "$compiler/bootstrap/NOTICE" "$root/build/BOOTSTRAP-NOTICE"
 mv mois-lsp "$root/build/mois-lsp"

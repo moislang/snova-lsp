@@ -4,14 +4,20 @@ Language server for Moislang (`.moi`). The server is written in Moislang and spe
 
 ## Install without cloning
 
-On Apple Silicon macOS, install the Apple Command Line Tools with `xcode-select --install` if needed. The installer uses the system tools and downloads a temporary Moil compiler. No Git checkout, existing Moil installation or editor extension is required.
+On Apple Silicon macOS, install the latest stable release or upgrade an existing installation with the same command. No Git checkout or installed Moil is required.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/moislang/snova-lsp/master/install.sh | sh
 "$HOME/.local/bin/mois-lsp" --self-test
 ```
 
-The installer checks SHA-256 digests for the pinned server, compiler sources and CLI, builds in a temporary directory, and tests the new executable before replacing the existing one. Run it again to install the version selected by the current script. Add `$HOME/.local/bin` to PATH or configure the absolute executable path in your editor.
+To select a published version, including a prerelease, set `MOIS_LSP_VERSION` on the receiving shell. Replace the example tag with an available release.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/moislang/snova-lsp/master/install.sh | MOIS_LSP_VERSION=v1.1.0 sh
+```
+
+The installer checks the archive against the release SHA-256 manifest and runs the server self-test before replacing the executable. Until the first stable release, the default installation builds a pinned source snapshot using Apple Command Line Tools (`xcode-select --install`). Explicit versions always require a binary release. Add `$HOME/.local/bin` to PATH or configure the absolute path in your editor, then restart its language server.
 
 To remove only the server, run
 
@@ -42,11 +48,36 @@ make test
 make test-compiler
 ```
 
-The two test targets use Python 3 as a test client, starting the server with an empty PATH. The compiler test checks navigation against the schema 4 fixture. Run `make test-install` separately to exercise the network installer, checksum failure handling, a real LSP session and removal under an isolated prefix.
+The two test targets use Python 3 as a test client, starting the server with an empty PATH. The compiler test checks navigation against the schema 4 fixture. Run `make test-install` to package the binary and exercise the installer with local release assets, checksum failure handling, a real LSP session and removal under an isolated prefix.
 
 Run `make benchmark` to time stdio requests against `src/Main.moi`. Each row reports the first round trip, the median of seven requests (one for opening), and a digest of the decoded results. Compare binaries using the same source tree and workspace path. The edit benchmark changes a trailing comment on each iteration and waits for diagnostics for that version.
 
-When releasing a new server snapshot, update the source revision and corresponding archive digest in `install.sh` after pushing the source commit. The installer pins an already published revision so its own content is outside the checksum calculation.
+## Release the server
+
+Branch pushes and pull requests build and test on macOS ARM64. To reproduce the checks locally, run `sh tests/version.sh`, `scripts/ci-toolchain` and `make test-install` in order. The CI build downloads the matching Moil CLI and compiler sources pinned by SHA-256 in `scripts/ci-toolchain`. Update the revision, CLI URL and both digests together when changing Moil.
+
+Open **Actions → LSP CI and release → Run workflow**, select `master` and enter a version. The same operation is available from GitHub CLI.
+
+```sh
+gh workflow run release.yml --ref master -f version=minor
+```
+
+| Input | Result when the highest version is 1.0.0 |
+| --- | --- |
+| `patch` (default) | 1.0.1 |
+| `minor` | 1.1.0 |
+| `major` | 2.0.0 |
+| `1.1.0-rc.1` | A prerelease that leaves the latest stable version unchanged |
+| `1.1.0` | An explicit stable release |
+
+Automatic increments use the highest version across `VERSION` and tags with or without a leading `v`. Explicit versions must be newer. Numbered `alpha`, `beta` and `rc` builds are supported. To promote a release candidate, enter its exact stable version.
+
+The workflow embeds the selected version in LSP `serverInfo.version`, runs the full suite and verifies the packaged archive. Only then does it commit `VERSION` using the initiating GitHub account and push the commit and annotated tag together. The publish job needs permission to write to `master` and create tags and releases. It uses the built-in GitHub token. If the branch advanced during testing, start a new workflow from the updated branch.
+
+The same run publishes `mois-lsp-darwin-aarch64.tar.gz`, `SHA256SUMS` and generated release notes. If publication fails after the tag push, use **Re-run failed jobs** on that run to reuse the verified commit. A direct push of a `vX.Y.Z` tag matching the committed `VERSION` also runs the build and publication steps.
+
+The workflow does not update editor extensions or publish the compiler.
+
 
 `scripts/build-server` links the analysis pipeline into the server in manifest order and stages a private runtime copy for streaming stdin. The compiler checkout and its CLI stay unchanged. The server has its own entry point and contains no compiler command dispatcher.
 

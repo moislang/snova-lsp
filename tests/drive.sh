@@ -121,6 +121,8 @@ init = request("initialize", {
     "rootUri": "file://" + root,
     "capabilities": {"textDocument": {"completion": {"completionItem": {"snippetSupport": True, "labelDetailsSupport": True}}}},
 })
+with open(os.path.join(root, "VERSION")) as version_file:
+    check("server version", init["result"]["serverInfo"]["version"] == version_file.read().strip())
 caps = init.get("result", {}).get("capabilities", {})
 check("initialize", caps.get("hoverProvider") is True and caps.get("definitionProvider") is True)
 notify("initialized", {})
@@ -327,26 +329,6 @@ func main(): int {
     result = complete_after(partial, "collections.")
     check("import path", result.get(path, {}).get("textEdit") == {
         "range": span(partial, "moilang.library.collections."), "newText": path})
-    # Source imports include the declared package and the .moi file stem.
-    user_uri = "file:///tmp/models/User.moi"
-    notify("textDocument/didOpen", {"textDocument": {
-        "uri": user_uri, "version": 1,
-        "text": "package com.aggitech.model\npublic class User { public var id: string }\n",
-    }})
-    read_message()
-    user_consumer = "package com.aggitech.service\nfunc main(): int { let user = User(); return 0 }\n"
-    change(19, user_consumer)
-    user_completion = complete_after(user_consumer, "User")['User']
-    user_edits = user_completion.get("additionalTextEdits", [])
-    check("source auto-import uses declared package and file name",
-          len(user_edits) == 1 and user_edits[0]["newText"] == "import com.aggitech.model.User\n" and
-          user_completion.get("detail") == "com.aggitech.model.User")
-    user_actions = fixes(user_consumer, "User")
-    check("source quick fix uses declared package and file name",
-          len(user_actions) == 1 and user_actions[0]["edit"]["changes"][uri] == user_edits)
-    user_imported = user_consumer.replace("package com.aggitech.service", "package com.aggitech.service\nimport com.aggitech.model.User")
-    check("source import resolves in diagnostics", not change(20, user_imported))
-
     builtin = "package demo\nimport moilang.library.runtime.Runtime\nfunc main(): int { return Runtime.argumentCount() }\n"
     change(13, builtin)
     runtime = complete_after(builtin, "Runtime.")
@@ -1064,6 +1046,26 @@ func main(): int {
         check("reference methods", "get" in complete_after(refs, "key."))
         check("private reference diagnostic", any(d["code"] == 4038 for d in change(135, refs.replace("Entry::title", "Entry::secret"))))
         check("string tasks", {"parallelForEach", "forEachAsync"} <= ops.keys())
+    # Source imports include the declared package and the .moi file stem.
+    user_uri = "file:///tmp/models/User.moi"
+    notify("textDocument/didOpen", {"textDocument": {
+        "uri": user_uri, "version": 1,
+        "text": "package com.aggitech.model\npublic class User { public var id: string }\n",
+    }})
+    read_message()
+    user_consumer = "package com.aggitech.service\nfunc main(): int { let user = User(); return 0 }\n"
+    change(136, user_consumer)
+    user_completion = complete_after(user_consumer, "User")['User']
+    user_edits = user_completion.get("additionalTextEdits", [])
+    check("source auto-import uses declared package and file name",
+          len(user_edits) == 1 and user_edits[0]["newText"] == "import com.aggitech.model.User\n" and
+          user_completion.get("detail") == "com.aggitech.model.User")
+    user_actions = fixes(user_consumer, "User")
+    check("source quick fix uses declared package and file name",
+          len(user_actions) == 1 and user_actions[0]["edit"]["changes"][uri] == user_edits)
+    user_imported = user_consumer.replace("package com.aggitech.service", "package com.aggitech.service\nimport com.aggitech.model.User")
+    check("source import resolves in diagnostics", not change(137, user_imported))
+
     other_uri = uri
     from pathlib import Path
     uri = (Path(root) / "src/Main.moi").as_uri()
@@ -1172,12 +1174,12 @@ public class User {
     change(12, partial)
     check("Moidoc completion at EOF", "@example" in complete_after(partial, "/// @"))
     poly = """package cars
-import moilang.library.collections.list.List
+import moilang.library.collections.list.MutableList
 import moilang.library.collections.list.ArrayList
 import moilang.library.collections.map.HashMap
 class Car {}
 func main(): int {
-    let cars: List<Car> = ArrayList<Car>()
+    let cars: MutableList<Car> = ArrayList<Car>()
     cars.add(Car())
     let ids = HashMap<int, string>((id: int) -> id)
     ids.put(1, "a")
@@ -1185,9 +1187,13 @@ func main(): int {
 }
 """
     check("polymorphic library analysis", not change(13, poly))
-    check("specialized list interface hover", "interface List<Car>" in hover_text(poly, "List<Car>"))
+    check("specialized list interface hover", "interface MutableList<Car>" in hover_text(poly, "MutableList<Car>"))
     check("specialized map class hover", "class HashMap<int, string>" in hover_text(poly, "HashMap<int"))
     check("specialized list method", "value: Car" in hover_text(poly, "add(Car"))
+    readonly = poly.replace("MutableList", "List")
+    errors = change(14, readonly)
+    check("read-only List rejects add", len(errors) == 1 and errors[0]["code"] == 3001
+          and errors[0]["range"] == span(readonly, "add"))
     uri = other_uri
 
 shutdown = request("shutdown", None)

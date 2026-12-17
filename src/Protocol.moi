@@ -2,7 +2,7 @@ package mois.lsp
 
 class Protocol {
     public static method version(): string {
-        return "0.1.0"
+        return serverVersion()
     }
 
     public static method writeRange(writer: JsonWriter, facts: FileFacts, start: int, end: int): unit {

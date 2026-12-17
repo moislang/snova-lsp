@@ -1,0 +1,21 @@
+#!/bin/sh
+# Keep the public CLI and the linked analysis modules on the same revision.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p build
+work=$(mktemp -d "$PWD/build/toolchain.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+fetch() {
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$work/archive" "$1"
+    actual=$(shasum -a 256 "$work/archive")
+    [ "${actual%% *}" = "$2" ] || { echo "SHA-256 mismatch for $1" >&2; exit 1; }
+    mkdir "$work/$3"
+    tar -xzf "$work/archive" --strip-components 1 -C "$work/$3"
+}
+fetch https://codeload.github.com/moislang/moil/tar.gz/92d7456863bc123b9ac9de1703e9bf819ea28742 \
+    3417be40991f95a1bda689b39f4ede1eefc6ec3eebaaa70f3879ffe3ee875a52 source
+fetch https://github.com/moislang/moil/releases/download/v0.1.0-preview.7/moil-0.1.0-preview.7-darwin-aarch64.tar.gz \
+    9c66e6b144b23eaa84f5bd4d02aadd55e97566875ac65e7bd502e1d7decd8c12 cli
+test -x "$work/cli/moil"
+export MOIL="$work/cli/moil" MOIL_SOURCE="$work/source"
+make -B test-compiler
