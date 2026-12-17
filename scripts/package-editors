@@ -1,0 +1,31 @@
+#!/bin/bash
+# Build in a dedicated editor-extensions checkout against the tested LSP artifact.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+revision=$(git -C build/editors rev-parse HEAD)
+[[ "$revision" == "$EDITOR_REVISION" ]] || { echo "Wrong editor revision" >&2; exit 1; }
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+(
+    cd dist
+    shasum -a 256 mois-lsp-darwin-aarch64.tar.gz | cmp - SHA256SUMS
+    tar -xzf mois-lsp-darwin-aarch64.tar.gz -C "$work" mois-lsp
+)
+export LSP_TEST_COMMAND="$work/mois-lsp"
+"$LSP_TEST_COMMAND" --self-test
+(
+    cd build/editors
+    ./scripts/package-vscode.sh
+    ./scripts/package-zed.sh
+    ./scripts/package-jetbrains.sh
+    cd jetbrains
+    ./gradlew --no-daemon --console=plain test
+)
+python3 scripts/verify-editors.py build/editors/dist "$revision"
+packages=(snovalang.vsix snovalang-zed.tar.gz snovalang-jetbrains.zip)
+mkdir -p dist/editors
+for package in "${packages[@]}"; do
+    cp "build/editors/dist/$package" dist/editors/
+done
+cd dist/editors
+shasum -a 256 "${packages[@]}" > EDITOR-SHA256SUMS

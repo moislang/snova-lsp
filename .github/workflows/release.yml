@@ -56,8 +56,48 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
 
-  publish:
+  editors:
+    name: Zed, VS Code and JetBrains plugins
     needs: build
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      EDITOR_REVISION: 3325519819e668cef7c17a1caab297da291a193a
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: moislang/editor-extensions
+          ref: ${{ env.EDITOR_REVISION }}
+          path: build/editors
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mois-lsp-darwin-aarch64
+          path: dist
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Build clients and check the packaged server over stdio
+        run: scripts/package-editors
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: editor-plugins
+          path: dist/editors/
+          if-no-files-found: error
+
+  publish:
+    needs: [build, editors]
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
     concurrency: lsp-release
     runs-on: ubuntu-24.04
@@ -74,13 +114,18 @@ jobs:
         with:
           name: mois-lsp-darwin-aarch64
           path: dist
-      - name: Verify the tested archive
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: editor-plugins
+          path: dist
+      - name: Verify the tested server and plugins
         working-directory: dist
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           archive=mois-lsp-darwin-aarch64.tar.gz
           sha256sum "$archive" | cmp - SHA256SUMS
+          sha256sum snovalang.vsix snovalang-zed.tar.gz snovalang-jetbrains.zip | cmp - EDITOR-SHA256SUMS
           [[ "$(tar -xOzf "$archive" VERSION)" == "$VERSION" ]] || exit 1
       - name: Commit the tested version and push the tag atomically
         if: github.event_name == 'workflow_dispatch'
@@ -104,4 +149,5 @@ jobs:
             flags+=(--prerelease)
           fi
           gh release create "$tag" --verify-tag --generate-notes \
-            --title "Mois LSP $VERSION" "${flags[@]}" "$archive" SHA256SUMS
+            --title "Mois LSP $VERSION" "${flags[@]}" "$archive" SHA256SUMS \
+            snovalang.vsix snovalang-zed.tar.gz snovalang-jetbrains.zip EDITOR-SHA256SUMS

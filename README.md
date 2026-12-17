@@ -76,7 +76,19 @@ The workflow embeds the selected version in LSP `serverInfo.version`, runs the f
 
 The same run publishes `mois-lsp-darwin-aarch64.tar.gz`, `SHA256SUMS` and generated release notes. If publication fails after the tag push, use **Re-run failed jobs** on that run to reuse the verified commit. A direct push of a `vX.Y.Z` tag matching the committed `VERSION` also runs the build and publication steps.
 
-The workflow does not update editor extensions or publish the compiler.
+### Editor plugins
+
+Each successful build provides the `editor-plugins` artifact. Releases attach the same three files alongside the standalone server. Run `shasum -a 256 -c EDITOR-SHA256SUMS` from the directory containing the three downloads and their checksum file.
+
+| Editor | Download | Installation |
+| --- | --- | --- |
+| VS Code | `snovalang.vsix` | Run **Extensions: Install from VSIX…** or `code --install-extension snovalang.vsix`. |
+| JetBrains | `snovalang-jetbrains.zip` | Use **Plugins → Install Plugin from Disk** in an IDE with the LSP API and TextMate support (2025.2+). |
+| Zed | `snovalang-zed.tar.gz` | Quit Zed and extract the archive into its installed extensions directory. It contains the `snovalang/` directory with the WASM extension and both grammars. |
+
+Install `mois-lsp` separately and reopen a `.moi` file. If a GUI editor cannot find the executable on PATH, set its absolute path in VS Code (`mois.lsp.serverPath`), JetBrains (**Languages & Frameworks → Snovalang → Language Server**) or Zed (`lsp.mois.binary.path`).
+
+The clients retain their existing identifiers and versions for upgrade compatibility. To update them, change `EDITOR_REVISION` in the workflow to a tested commit of [moislang/editor-extensions](https://github.com/moislang/editor-extensions). The build checks the VS Code client against the exact server archive, runs JetBrains tests, and verifies all three package manifests. Publishing to editor marketplaces stays in the extensions repository.
 
 
 `scripts/build-server` links the analysis pipeline into the server in manifest order and stages a private runtime copy for streaming stdin. The compiler checkout and its CLI stay unchanged. The server has its own entry point and contains no compiler command dispatcher.
