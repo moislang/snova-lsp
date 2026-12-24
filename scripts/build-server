@@ -80,6 +80,13 @@ case "$platform" in
     *) echo "Unsupported build platform $platform" >&2; exit 1 ;;
 esac
 ./mois-lsp --self-test
+# The release build uses one compiler and one set of server sources.
+# Each Linux runner links the assembly and tests the resulting binary.
+if [ "${MOIS_LSP_EMIT_LINUX:-0}" = 1 ]; then
+    for arch in aarch64 x86_64; do
+        MOIS_NATIVE_SELF_BUILD=1 "$tool" server.moi "$root/build/linux-$arch.s" native "$arch-unknown-linux-gnu"
+    done
+fi
 cp "$compiler/NOTICE" "$root/build/MOIL-NOTICE"
 cp "$compiler/bootstrap/NOTICE" "$root/build/BOOTSTRAP-NOTICE"
 mv mois-lsp "$root/build/mois-lsp"

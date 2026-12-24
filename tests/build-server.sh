@@ -25,9 +25,13 @@ cat > "$MOIL" <<'EOF'
 #!/bin/sh
 set -eu
 test "$MOIS_NATIVE_SELF_BUILD" = 1
-test "$*" = "server.moi server.s native${target:+ $target}"
+case "$2" in
+    */linux-aarch64.s) test "$4" = aarch64-unknown-linux-gnu ;;
+    */linux-x86_64.s) test "$4" = x86_64-unknown-linux-gnu ;;
+    *) test "$*" = "server.moi server.s native${target:+ $target}" ;;
+esac
 grep -q 'LspInput.isStream' bootstrap/runtime/Host.moi
-touch server.s
+touch "$2"
 EOF
 cat > "$work/bin/as" <<'EOF'
 #!/bin/sh
@@ -60,7 +64,10 @@ verify() {
     sh scripts/build-server
     test -x build/mois-lsp
 }
+export MOIS_LSP_EMIT_LINUX=1
 verify Darwin arm64 darwin-aarch64 ''
+test -f build/linux-aarch64.s && test -f build/linux-x86_64.s
+unset MOIS_LSP_EMIT_LINUX
 verify Linux aarch64 linux-aarch64 aarch64-unknown-linux-gnu
 verify Linux x86_64 linux-x86_64 x86_64-unknown-linux-gnu
 echo previous > build/mois-lsp

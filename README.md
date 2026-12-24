@@ -4,7 +4,7 @@ Language server for Moislang (`.moi`). The server is written in Moislang and spe
 
 ## Install without cloning
 
-The POSIX installer selects Linux x86-64, Linux ARM64 or Apple Silicon macOS from the host. Downloads require a release whose SHA256SUMS contains that exact archive. The current publication workflow only uploads the macOS archive. Until Linux assets are published, use a trusted local build as described below.
+The POSIX installer selects Linux x86-64, Linux ARM64 or Apple Silicon macOS from the host. Downloads require a release whose SHA256SUMS contains that exact archive. Earlier releases only contain the macOS archive. For a prerelease, select its exact version or use a trusted local build.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/moislang/snova-lsp/master/install.sh | sh
@@ -90,7 +90,7 @@ Run `make benchmark` to time stdio requests against `src/Main.moi`. Each row rep
 
 ## Release the server
 
-Branch pushes and pull requests build and test on macOS ARM64. To reproduce the checks locally, run `sh tests/version.sh`, `scripts/ci-toolchain` and `make test-install` in order. The CI build downloads the matching Moil CLI and compiler sources pinned by SHA-256 in `scripts/ci-toolchain`. Update the revision, CLI URL and both digests together when changing Moil.
+The release workflow uses the macOS ARM64 compiler to generate assembly for all three targets. Linux runners link and test each Linux archive on its own architecture. To reproduce the checks locally, run `sh tests/version.sh`, `scripts/ci-toolchain` and `make test-install` in order. The CI build downloads the matching Moil CLI and compiler sources pinned by SHA-256 in `scripts/ci-toolchain`. Update the revision, CLI URL and both digests together when changing Moil.
 
 Open **Actions → LSP CI and release → Run workflow**, select `master` and enter a version. The same operation is available from GitHub CLI.
 
@@ -110,7 +110,7 @@ Automatic increments use the highest version across `VERSION` and tags with or w
 
 The workflow embeds the selected version in LSP `serverInfo.version`, runs the full suite and verifies the packaged archive. Only then does it commit `VERSION` using the initiating GitHub account and push the commit and annotated tag together. The publish job needs permission to write to `master` and create tags and releases. It uses the built-in GitHub token. If the branch advanced during testing, start a new workflow from the updated branch.
 
-The same run publishes `mois-lsp-darwin-aarch64.tar.gz`, `SHA256SUMS` and generated release notes. If publication fails after the tag push, use **Re-run failed jobs** on that run to reuse the verified commit. A direct push of a `vX.Y.Z` tag matching the committed `VERSION` also runs the build and publication steps.
+The same run publishes `mois-lsp-darwin-aarch64.tar.gz`, `mois-lsp-linux-aarch64.tar.gz`, `mois-lsp-linux-x86_64.tar.gz`, `SHA256SUMS` and generated release notes. If publication fails after the tag push, use **Re-run failed jobs** on that run to reuse the verified commit. A direct push of a `vX.Y.Z` tag matching the committed `VERSION` also runs the build and publication steps.
 
 ### Editor plugins
 
