@@ -301,7 +301,14 @@ func main(): int {
         return at("codeAction", position(text, name), range=span(text, name),
                   context={"diagnostics": []})
 
-    path = "moilang.library.collections.map.IntMap"
+    scoped_compiler = os.path.isfile(os.path.join(fixtures, "projects/optionContracts/optionContracts.test.moi"))
+    void = "void" if scoped_compiler else "unit"
+    map_name, prefix, fuzzy_name, family, other = (
+        ("LinearMap", "LinearM", "LnMp", "Lin", "LinkedMap") if scoped_compiler
+        else ("IntMap", "IntM", "InMp", "Int", "IntSet"))
+    map_type = map_name + ("<int, int>" if scoped_compiler else "")
+    path = "moilang.library.collections.map." + map_name
+    insert = "put(3, 1)" if scoped_compiler else "initialize(3)"
     demo = """package demo
 func main(): int {
     let table = IntMap()
@@ -309,21 +316,22 @@ func main(): int {
     return table.count()
 }
 """
+    demo = demo.replace("IntMap", map_type).replace("initialize(3)", insert)
     change(10, demo)
-    options = complete_after(demo, "IntM")
-    item = options.get("IntMap", {})
+    options = complete_after(demo, prefix)
+    item = options.get(map_name, {})
     edits = item.get("additionalTextEdits", [])
     check("library class auto-import", item.get("kind") == 7 and len(edits) == 1 and
           edits[0]["newText"].strip() == "import " + path)
-    actions = fixes(demo, "IntMap")
+    actions = fixes(demo, map_name)
     check("library quick fix", len(actions) == 1 and actions[0]["edit"]["changes"][uri] == edits)
     imported = demo.replace("package demo", "package demo\nimport " + path)
     errors = change(11, imported)
     check("imported library diagnostics", not errors)
-    check("library member", "initialize" in complete_after(imported, "table.in"))
-    check("hide private methods", "bucketIndex" not in complete_after(imported, "table."))
-    check("no duplicate import", not fixes(imported, "IntMap()") and
-          "additionalTextEdits" not in complete_after(imported, "let table = IntM")["IntMap"])
+    check("library member", insert.split("(")[0] in complete_after(imported, "table." + insert[:2]))
+    check("hide private methods", ("find" if scoped_compiler else "bucketIndex") not in complete_after(imported, "table."))
+    check("no duplicate import", not fixes(imported, map_type + "()") and
+          "additionalTextEdits" not in complete_after(imported, "let table = " + prefix)[map_name])
     partial = "package demo\nimport moilang.library.collections.\n"
     change(12, partial)
     result = complete_after(partial, "collections.")
@@ -335,14 +343,14 @@ func main(): int {
     check("runtime intrinsic", "argumentCount" in runtime and "additionalTextEdits" not in runtime["argumentCount"])
     change(14, "package demo\n// IntM")
     check("skip comments", not complete_after("package demo\n// IntM", "IntM"))
-    missing = imported.replace("table.initialize", "table.unknown")
+    missing = imported.replace("table." + insert, "table.unknown(3)")
     errors = change(15, missing)
     check("unknown library member remains an error", len(errors) == 1 and
           errors[0]["range"] == span(missing, "unknown"))
     package_import = imported.replace(path, "moilang.library.collections.map")
     change(16, package_import)
-    check("package import covers type", not fixes(package_import, "IntMap()") and
-          "additionalTextEdits" not in complete_after(package_import, "let table = IntM")["IntMap"])
+    check("package import covers type", not fixes(package_import, map_type + "()") and
+          "additionalTextEdits" not in complete_after(package_import, "let table = " + prefix)[map_name])
     windows = "package demo\r\nimport moilang.library.runtime.Runtime // cli\r\nfunc main(): int { return Reg }\r\n"
     change(17, windows)
     regex_options = complete_after(windows, "return Reg")
@@ -356,9 +364,10 @@ func main(): int {
     check("builtin type", complete_after(pointer, "SoloP")["SoloPointer"]["detail"] ==
           "moilang.library.memory.pointer.SoloPointer")
     local_type = "package demo\nclass IntMap {}\nfunc main(): int { let t = IntMap() return 0 }\n"
+    local_type = local_type.replace("IntMap", map_name)
     change(19, local_type)
-    check("local type wins", not fixes(local_type, "IntMap()") and
-          "additionalTextEdits" not in complete_after(local_type, "let t = IntM")["IntMap"])
+    check("local type wins", not fixes(local_type, map_name + "()") and
+          "additionalTextEdits" not in complete_after(local_type, "let t = " + prefix)[map_name])
     # Opening a compiler source must not make it an import candidate.
     internal = "file:///tmp/InternalTool.moi"
     notify("textDocument/didOpen", {"textDocument": {
@@ -389,8 +398,9 @@ func main(): int {
     change(30, use)
     check("hide internal methods", "analyze" not in complete_after(use, "api."))
     fuzzy = "package demo\nfunc main(): int { return InMp }\n"
+    fuzzy = fuzzy.replace("InMp", fuzzy_name)
     change(31, fuzzy)
-    check("abbreviated public import", "IntMap" in complete_after(fuzzy, "InMp"))
+    check("abbreviated public import", map_name in complete_after(fuzzy, fuzzy_name))
     call = "package demo\nfunc combine(): int { return 0 }\nfunc main(): int {\n    let count = 1\n    return co\n}\n"
     change(32, call)
     options = complete_after(call, "return co")
@@ -400,10 +410,10 @@ func main(): int {
     parens = call.replace("return co", "return co()")
     change(33, parens)
     check("preserve existing parentheses", "insertText" not in complete_after(parens, "return co")["combine"])
-    scoped = call.replace("package demo", "package demo\nimport " + path).replace("return co", "return Int")
+    scoped = call.replace("package demo", "package demo\nimport " + path).replace("return co", "return " + family)
     change(34, scoped)
-    options = complete_after(scoped, "return Int")
-    check("imported before new import", options["IntMap"]["sortText"] < options["IntSet"]["sortText"])
+    options = complete_after(scoped, "return " + family)
+    check("imported before new import", options[map_name]["sortText"] < options[other]["sortText"])
     example = 'package com.aggitech\n\nfunc main() {\n    Console.printline("Olá!")\n}\n'
     errors = change(35, example)
     check("missing console import", len(errors) == 1 and errors[0]["code"] == 4025 and
@@ -420,12 +430,14 @@ func main(): int {
     errors = change(37, missing_runtime)
     check("Runtime needs its own import", len(errors) == 1 and errors[0]["code"] == 4026 and
           errors[0]["range"] == span(missing_runtime, "Runtime"))
-    annotation = "package demo\nfunc read(input: IntMap): int { return 1 }\n"
+    type_name = "LocalDate" if scoped_compiler else map_name
+    type_path = "moilang.library.time.LocalDate" if scoped_compiler else path
+    annotation = "package demo\nfunc read(input: " + type_name + "): int { return 1 }\n"
     errors = change(38, annotation)
     check("missing type import", len(errors) == 1 and errors[0]["code"] == 4027 and
-          errors[0]["range"] == span(annotation, "IntMap") and len(fixes(annotation, "IntMap")) == 1)
+          errors[0]["range"] == span(annotation, type_name) and len(fixes(annotation, type_name)) == 1)
     check("imported type annotation", not change(39, annotation.replace("package demo",
-          "package demo\nimport moilang.library.collections.map.IntMap")))
+          "package demo\nimport " + type_path)))
 
     model = "package com.aggitech.model\n\nclass User {\n    int id\n}"
     errors = change(40, model)
@@ -511,7 +523,7 @@ class User {
 }
 """
     check("this in instance method", not change(51, receiver.replace("new(id: int)", "new(id: int64)")))
-    setter = receiver.replace("new(id: int)", "setId(value: int64): unit").replace("this.id = id;", "id = value")
+    setter = receiver.replace("new(id: int)", "setId(value: int64): " + void).replace("this.id = id;", "id = value")
     check("implicit field assignment", not change(52, setter))
     positional = "package demo\nclass User { id: int64 }\nfunc main(): int { let user = User(42) return 0 }\n"
     check("positional class constructor", not change(53, positional))
@@ -902,11 +914,14 @@ func main(): int {
     check("readln inferred string", "textBytes" in complete_after(partial, "name."))
     binary = input_source.replace("Console.readln()", 'readBytes("input.txt")').replace("Console.println(name)", "name.")
     change(117, binary)
-    check("camelCase builtin completion", "readBytes" in complete_after(binary, "readB"))
-    check("byte array completion", "len" in complete_after(binary, "name."))
-    byte_sig = at("signatureHelp", span(binary, "readBytes(")["end"])["signatures"][0]
-    check("readBytes documentation", "file" in byte_sig["documentation"]["value"] and
-          "path" in byte_sig["parameters"][0]["documentation"]["value"])
+    if scoped_compiler:
+        check("private file primitive hidden", "readBytes" not in complete_after(binary, "readB"))
+    else:
+        check("camelCase builtin completion", "readBytes" in complete_after(binary, "readB"))
+        check("byte array completion", "len" in complete_after(binary, "name."))
+        byte_sig = at("signatureHelp", span(binary, "readBytes(")["end"])["signatures"][0]
+        check("readBytes documentation", "file" in byte_sig["documentation"]["value"] and
+              "path" in byte_sig["parameters"][0]["documentation"]["value"])
     if os.path.isfile(os.path.join(fixtures, "projects/meta/Main.moi")):
         meta = """package example
 import moilang.library.meta.MetaRecord
@@ -964,9 +979,10 @@ func main(): int {
     return data.sum()
 }
 """
+        if scoped_compiler: flow = flow.replace("data.sum()", "data.count()")
         check("flow analysis", not change(124, flow))
         options = complete_after(flow, "data.")
-        check("flow operations", {"filter", "map", "sum", "parallelForEach"} <= options.keys() and "branch" not in options)
+        check("flow operations", {"filter", "map", "count" if scoped_compiler else "sum", "parallelForEach"} <= options.keys() and "branch" not in options)
         check("parallel documentation", "isolated chunks" in options["parallelForEach"]["documentation"]["value"])
         runtime_query = reflection.replace("let names = Reflection.fieldsOf<Entry>()",
                                            'let key = "name"\n    let names = Reflection.hasField<Entry>(key)').replace("return names.len()", "return 0")
@@ -981,6 +997,7 @@ func main(): int {
     return list.count()
 }
 """
+        if scoped_compiler: collected = collected.replace(".sorted()", ".sorted((a, b) -> a < b)")
         check("Flow collection analysis", not change(127, collected))
         check("Flow sources", {"fromList", "fromQueue", "fromSet", "fromValues"} <=
               complete_after(collected, "Flow.").keys())
@@ -997,7 +1014,7 @@ public method forEach(sink: IntConsumer): int {}
         check("Flow lambda analysis", not change(130, mapped))
         check("collection flow extension", "flow" in complete_after(mapped, "source."))
         check("chained flow extension", "map" in complete_after(mapped, "source.flow()."))
-        strings = mapped.replace("Array<int>", "Array<string>").replace("x * 2", 'x + "!"').replace(".sorted()", "")
+        strings = mapped.replace("Array<int>", "Array<string>").replace("x * 2", 'x + "!"').replace(".sorted()", "").replace(".sorted((a, b) -> a < b)", "")
         check("string pipeline analysis", not change(131, strings))
         check("generic string flow", "Flow<string>" in complete_after(strings, "source.")["flow"]["detail"])
         ops = complete_after(strings, "source.flow().")
@@ -1027,7 +1044,7 @@ class Entry {
     public var title: string = "Ana"
     private var secret: int = 0
     public method label(suffix: string): string { return title + suffix }
-    public method clear(): unit {}
+    public method clear(): """ + void + """ {}
 }
 func main(): int {
     let entry = Entry()
@@ -1045,7 +1062,7 @@ func main(): int {
         check("bound property detail", complete_after(refs, "entry::")["title"]["detail"] == "Property0<string>")
         check("reference methods", "get" in complete_after(refs, "key."))
         check("private reference diagnostic", any(d["code"] == 4038 for d in change(135, refs.replace("Entry::title", "Entry::secret"))))
-        check("string tasks", {"parallelForEach", "forEachAsync"} <= ops.keys())
+        check("string tasks", "parallelForEach" in ops and ("forEachAsync" in ops) == (not scoped_compiler))
     # Source imports include the declared package and the .moi file stem.
     user_uri = "file:///tmp/models/User.moi"
     notify("textDocument/didOpen", {"textDocument": {
@@ -1106,17 +1123,17 @@ func main(): int {
         edit, = actions[0]["edit"]["changes"][uri]
         point = position(car, "}")
         check("insert inside class", edit["range"] == {"start": point, "end": point}
-              and "public override method beep(): unit {" in edit["newText"])
+              and "public override method beep(): " + void + " {" in edit["newText"])
         implemented = car.replace("}", edit["newText"] + "}")
         check("applied implementation clears diagnostic", not change(2, implemented))
         check("no repeat implementation", not fixes(implemented, "Automobile"))
-    wrong = car.replace("{}", "{ public override method beep(value: int): unit {} }")
+    wrong = car.replace("{}", "{ public override method beep(value: int): " + void + " {} }")
     change(3, wrong)
     check("avoid duplicate incompatible method", not fixes(wrong, "Automobile"))
     for version, keyword in enumerate(("implements", "extends"), 4):
         check("reject " + keyword, any(d["code"] == 4036 for d in change(version, car.replace(":", keyword))))
-    local = ("package cars\r\ninterface Alarm { method ring(times: int, loud: bool): unit; }\r\n"
-             "class Clock : Alarm {\r\n    public method stop(): unit {}\r\n}\r\n")
+    local = ("package cars\r\ninterface Alarm { method ring(times: int, loud: bool): " + void + "; }\r\n"
+             "class Clock : Alarm {\r\n    public method stop(): " + void + " {}\r\n}\r\n")
     errors = change(6, local)
     caret = position(local, "Alarm {\r")
     caret["character"] += 2
@@ -1125,13 +1142,13 @@ func main(): int {
     check("local contract at caret", len(actions) == 1)
     if actions:
         edit, = actions[0]["edit"]["changes"][uri]
-        check("copy parameters and CRLF", "public override method ring(times: int, loud: bool): unit {" in edit["newText"]
+        check("copy parameters and CRLF", "public override method ring(times: int, loud: bool): " + void + " {" in edit["newText"]
               and "\n" not in edit["newText"].replace("\r\n", ""))
         check("preserve existing class members", edit["range"]["start"] == {"line": 4, "character": 0}
               and not change(7, local[:-3] + edit["newText"] + local[-3:]))
     generic = ("package cars\nclass Box<T> { public var item: T }\n"
-               "interface Reader { method get(x: Box<int>): unit; }\n"
-               "class Test : Reader {\n\tpublic method stop(): unit {}\n}\n")
+               "interface Reader { method get(x: Box<int>): " + void + "; }\n"
+               "class Test : Reader {\n\tpublic method stop(): " + void + " {}\n}\n")
     errors = change(8, generic)
     actions = at("codeAction", errors[0]["range"]["start"], range=errors[0]["range"],
                  context={"diagnostics": errors})
@@ -1139,7 +1156,7 @@ func main(): int {
     if actions:
         edit, = actions[0]["edit"]["changes"][uri]
         check("preserve generic argument and tab indentation",
-              edit["newText"].startswith("\tpublic override method get(x: Box<int>): unit {\n\t\t")
+              edit["newText"].startswith("\tpublic override method get(x: Box<int>): " + void + " {\n\t\t")
               and not change(9, generic[:-2] + edit["newText"] + generic[-2:]))
     model = """package cars
 import moilang.library.collections.array.Array
@@ -1194,6 +1211,18 @@ func main(): int {
     errors = change(14, readonly)
     check("read-only List rejects add", len(errors) == 1 and errors[0]["code"] == 3001
           and errors[0]["range"] == span(readonly, "add"))
+    if scoped_compiler:
+        generic_input = annotation.replace(type_name, map_type)
+        errors = change(15, generic_input)
+        check("missing generic type import", errors and errors[0]["code"] == 4027
+              and errors[0]["range"] == span(generic_input, map_name))
+        actions = fixes(generic_input, map_name)
+        check("generic import fix", len(actions) == 1)
+        if actions:
+            edit, = actions[0]["edit"]["changes"][uri]
+            check("generic import path", edit["newText"].strip() == "import moilang.library.collections.map.LinearMap")
+            fixed = generic_input.replace("package demo\n", "package demo\n" + edit["newText"])
+            check("generic import clears diagnostics", change(16, fixed) == [])
     uri = other_uri
 
 shutdown = request("shutdown", None)

@@ -47,7 +47,7 @@ awk '/let text = Host.readFile\(path\)/ {
         sed '/^package /d; /^import /d' src/*.moi runtime/AnalysisScope.moi
     else
         echo 'func lspScopedCompiler(): bool { return false }'
-        sed '/^package /d; /^import /d; s/): void {$/): unit {/' src/*.moi
+        sed '/^package /d; /^import /d; s/): void {$/): unit {/; s/: void"/: unit"/g' src/*.moi
         echo 'func lspAnalyzeHeaders(facts: FileFacts, source: int[], result: AnalysisResult): unit { let api = AnalysisApi() api.analyzeAtPath(source, facts.analysisUri, result) }'
     fi
     (
