@@ -1,12 +1,9 @@
 #!/bin/sh
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+platform=$(sh "$root/scripts/platform")
 compiler=$(CDPATH= cd -- "${MOIL_SOURCE:-$root/../moil}" && pwd)
 tool=$(command -v "${MOIL:-moil}") || { echo "Cannot find ${MOIL:-moil}" >&2; exit 1; }
-if [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
-    echo "This native server build requires macOS arm64" >&2
-    exit 1
-fi
 case "$tool" in /*) ;; *) tool="$PWD/$tool";; esac
 cd "$root"
 version=$(scripts/version)
@@ -65,10 +62,23 @@ awk '/let text = Host.readFile\(path\)/ {
     )
 } > "$stage/server.moi"
 cd "$stage"
-MOIS_NATIVE_SELF_BUILD=1 "$tool" server.moi server.s native
-as -arch arm64 server.s -o server.o
-sdk=$(xcrun --show-sdk-version)
-ld -arch arm64 -platform_version macos "$sdk" "$sdk" -syslibroot "$(xcrun --show-sdk-path)" -lSystem -e _main server.o -o mois-lsp
+case "$platform" in
+    darwin-aarch64)
+        # The pinned Darwin preview expects its default target.
+        MOIS_NATIVE_SELF_BUILD=1 "$tool" server.moi server.s native
+        as -arch arm64 server.s -o server.o
+        sdk=$(xcrun --show-sdk-version)
+        ld -arch arm64 -platform_version macos "$sdk" "$sdk" -syslibroot "$(xcrun --show-sdk-path)" -lSystem -e _main server.o -o mois-lsp
+        ;;
+    linux-aarch64|linux-x86_64)
+        triple=${platform#linux-}-unknown-linux-gnu
+        MOIS_NATIVE_SELF_BUILD=1 "$tool" server.moi server.s native "$triple"
+        # The native Moi runtime supplies _start and uses Linux syscalls.
+        as server.s -o server.o
+        ld -static -e _start server.o -o mois-lsp
+        ;;
+    *) echo "Unsupported build platform $platform" >&2; exit 1 ;;
+esac
 ./mois-lsp --self-test
 cp "$compiler/NOTICE" "$root/build/MOIL-NOTICE"
 cp "$compiler/bootstrap/NOTICE" "$root/build/BOOTSTRAP-NOTICE"

@@ -4,7 +4,7 @@ Language server for Moislang (`.moi`). The server is written in Moislang and spe
 
 ## Install without cloning
 
-On Apple Silicon macOS, install the latest stable release or upgrade an existing installation with the same command. No Git checkout or installed Moil is required.
+The POSIX installer selects Linux x86-64, Linux ARM64 or Apple Silicon macOS from the host. Downloads require a release whose SHA256SUMS contains that exact archive. The current publication workflow only uploads the macOS archive. Until Linux assets are published, use a trusted local build as described below.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/moislang/snova-lsp/master/install.sh | sh
@@ -27,6 +27,42 @@ curl -fsSL https://raw.githubusercontent.com/moislang/snova-lsp/master/uninstall
 
 For a custom location, replace `| sh` in both commands with `| PREFIX="$HOME/tools" sh`. This installs into `$HOME/tools/bin`. Neither script edits shell profiles or editor settings.
 
+## Local builds and other operating systems
+
+Install a trusted executable from disk on any compatible POSIX host.
+The installer tests it in a staging directory before replacing the old server.
+
+```sh
+MOIS_LSP_BINARY=./build/mois-lsp sh install.sh
+```
+
+On Windows, use PowerShell and Docker Desktop in Linux container mode.
+Choose the architecture of the supplied **Linux** server. With a release
+containing that platform, omit `-Binary` and optionally pass `-Version`.
+
+```powershell
+.\install.ps1 -Binary .\build\mois-lsp -Platform linux-x86_64
+& "$HOME\.local\bin\mois-lsp.cmd" --self-test
+.\install.ps1 -Uninstall
+```
+
+Use `-Prefix` to change the installation root. A compatible Windows executable
+can be supplied with `-Platform native -Binary .\mois-lsp.exe` and removed with
+`-Platform native -Uninstall`. The current compiler does not emit Windows PE.
+
+On other hosts with Docker, select `linux-x86_64` or `linux-aarch64`.
+Cross-architecture execution requires emulation support.
+
+```sh
+MOIS_LSP_DOCKER=linux-aarch64 MOIS_LSP_BINARY=./build/mois-lsp sh install.sh
+```
+
+The container launcher uses a local scratch image with the server as its only
+file. Docker must be running. The editor sends document contents over stdio.
+The container has no network or host filesystem mounts, so unopened sibling
+files cannot be indexed. Removing the launcher leaves the tagged image in
+Docker for other installations. Prefer a native build for project navigation.
+
 ## Run
 
 Run the independent server over stdin and stdout with no arguments.
@@ -39,7 +75,7 @@ Use `make install` to install only the server into `~/.local/bin` or override `P
 
 ## Build and test
 
-The current build targets Apple Silicon macOS. It requires the self-hosted compiler, the Moil source tree, Make and Apple command line tools. Override `MOIL` and `MOIL_SOURCE` to select the compiler and source tree.
+Native builds require the matching self-hosted compiler, Moil sources and Make. Use Apple command line tools on Apple Silicon or GNU binutils on Linux x86-64 and ARM64. Packaging verifies the ELF architecture with od. Override `MOIL` and `MOIL_SOURCE` to select the compiler and source tree.
 
 ```sh
 make MOIL=moil MOIL_SOURCE=../moil

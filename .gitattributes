@@ -1,0 +1,5 @@
+*.sh text eol=lf
+scripts/* text eol=lf
+*.moi text eol=lf
+VERSION text eol=lf
+Makefile text eol=lf

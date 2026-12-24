@@ -19,14 +19,14 @@ while [ "$1" != -o ]; do shift; done
 [ "$3" = "https://github.com/moislang/snova-lsp/releases/$EXPECTED/${3##*/}" ] || exit 1
 case "${3##*/}" in
     SHA256SUMS) cp "$DIST/SHA256SUMS" "$2"; printf 200 ;;
-    mois-lsp-darwin-aarch64.tar.gz)
+    mois-lsp-*.tar.gz)
         if [ "${CORRUPT:-}" = 1 ]; then printf 'invalid archive' > "$2"
         else cp "$DIST/${3##*/}" "$2"; fi ;;
     *) exit 1 ;;
 esac
 MOCK
 chmod +x mocks/curl
-unset MOIS_LSP_VERSION
+unset MOIS_LSP_VERSION MOIS_LSP_BINARY MOIS_LSP_DOCKER
 export EXPECTED=latest/download
 if CORRUPT=1 sh <"$root/install.sh" 2>failure.log; then exit 1; fi
 grep -q 'SHA-256 mismatch' failure.log
