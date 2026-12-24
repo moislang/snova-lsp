@@ -12,7 +12,7 @@ class JsonValue {
     public var children: JsonValue[] = []
 
     public method find(key: string): JsonValue {
-        if kind != 5 { return JsonValue() }
+        if kind != lspJsonId(LspJsonKind.Object) { return JsonValue() }
         var index = 0
         while index < keys.len() {
             if keys[index] == key {
@@ -24,7 +24,7 @@ class JsonValue {
     }
 
     public method at(index: int): JsonValue {
-        if kind != 4 || index < 0 || index >= children.len() {
+        if kind != lspJsonId(LspJsonKind.Array) || index < 0 || index >= children.len() {
             return JsonValue()
         }
         return children[index]
@@ -40,35 +40,35 @@ class JsonWriter {
         return bytesText(out)
     }
 
-    public method beginObject(): unit {
+    public method beginObject(): void {
         beforeValue()
         out.push(123)
         containers.push(0)
         pendingComma.push(0)
     }
 
-    public method endObject(): unit {
+    public method endObject(): void {
         out.push(125)
         containers.pop()
         pendingComma.pop()
         afterValue()
     }
 
-    public method beginArray(): unit {
+    public method beginArray(): void {
         beforeValue()
         out.push(91)
         containers.push(1)
         pendingComma.push(0)
     }
 
-    public method endArray(): unit {
+    public method endArray(): void {
         out.push(93)
         containers.pop()
         pendingComma.pop()
         afterValue()
     }
 
-    public method key(name: string): unit {
+    public method key(name: string): void {
         let top = containers.len() - 1
         if pendingComma[top] == 1 { out.push(44) }
         pendingComma[top] = 0
@@ -76,52 +76,52 @@ class JsonWriter {
         out.push(58)
     }
 
-    public method stringValue(value: string): unit {
+    public method stringValue(value: string): void {
         beforeValue()
         appendString(value)
         afterValue()
     }
 
-    public method intValue(value: int): unit {
+    public method intValue(value: int): void {
         beforeValue()
         appendInteger(value)
         afterValue()
     }
 
-    public method boolValue(value: bool): unit {
+    public method boolValue(value: bool): void {
         beforeValue()
         if value { appendText("true") } else { appendText("false") }
         afterValue()
     }
 
-    public method nullValue(): unit {
+    public method nullValue(): void {
         beforeValue()
         appendText("null")
         afterValue()
     }
 
-    public method rawValue(value: string): unit {
+    public method rawValue(value: string): void {
         beforeValue()
         appendText(value)
         afterValue()
     }
 
-    public method keyString(name: string, value: string): unit {
+    public method keyString(name: string, value: string): void {
         key(name)
         stringValue(value)
     }
 
-    public method keyInt(name: string, value: int): unit {
+    public method keyInt(name: string, value: int): void {
         key(name)
         intValue(value)
     }
 
-    public method keyBool(name: string, value: bool): unit {
+    public method keyBool(name: string, value: bool): void {
         key(name)
         boolValue(value)
     }
 
-    private method appendInteger(value: int): unit {
+    private method appendInteger(value: int): void {
         // Extract negative digits without negating the minimum signed value.
         if value < 0 {
             out.push(45)
@@ -129,12 +129,12 @@ class JsonWriter {
         } else { appendDigits(0 - value) }
     }
 
-    private method appendDigits(value: int): unit {
+    private method appendDigits(value: int): void {
         if value <= -10 { appendDigits(value / 10) }
         out.push(48 - value % 10)
     }
 
-    private method appendText(value: string): unit {
+    private method appendText(value: string): void {
         let bytes = textBytes(value)
         var i = 0
         while i < bytes.len() {
@@ -143,7 +143,7 @@ class JsonWriter {
         }
     }
 
-    private method appendString(value: string): unit {
+    private method appendString(value: string): void {
         out.push(34)
         let bytes = textBytes(value)
         var i = 0
@@ -172,7 +172,7 @@ class JsonWriter {
         out.push(34)
     }
 
-    private method beforeValue(): unit {
+    private method beforeValue(): void {
         if containers.len() == 0 { return }
         let top = containers.len() - 1
         if containers[top] != 1 { return }
@@ -180,7 +180,7 @@ class JsonWriter {
         pendingComma[top] = 1
     }
 
-    private method afterValue(): unit {
+    private method afterValue(): void {
         if containers.len() == 0 { return }
         let top = containers.len() - 1
         if containers[top] == 0 {
@@ -201,7 +201,7 @@ class JsonParser {
         return readValue()
     }
 
-    private method skip(): unit {
+    private method skip(): void {
         while index < source.len() {
             let piece = source[index]
             if piece == 32 || piece == 9 || piece == 10 || piece == 13 {
@@ -302,7 +302,7 @@ class JsonParser {
         return code
     }
 
-    private method readUnicode(decoded: int[]): unit {
+    private method readUnicode(decoded: int[]): void {
         var code = hexQuad()
         if code >= 55296 && code <= 56319 && index + 6 < source.len() && source[index + 1] == 92 && source[index + 2] == 117 {
             index = index + 2

@@ -10,7 +10,7 @@ class Moidoc {
     // Only complete a tag at the beginning of a documentation line.
     public static method complete(facts: FileFacts, offset: int, writer: JsonWriter): bool {
         let token = facts.tokenBefore(offset)
-        if token < 0 || facts.tokens[token].kind != 100 || offset > lspTokenEnd(facts.tokens[token]) { return false }
+        if token < 0 || facts.tokens[token].kind != lspTokenId(LspTokenKind.LineComment) || offset > lspTokenEnd(facts.tokens[token]) { return false }
         let start = facts.tokens[token].start
         let line = lspPart(facts.bytes, start, offset)
         if lspStarts(line, "///") == false && Moidoc.tagged(line) == false { return false }
@@ -100,7 +100,7 @@ class Moidoc {
         return lspTrim(result)
     }
 
-    public static method write(writer: JsonWriter, raw: string, parameter: string): unit {
+    public static method write(writer: JsonWriter, raw: string, parameter: string): void {
         let text = Moidoc.render(raw, parameter)
         if text == "" { return }
         writer.key("documentation")

@@ -43,7 +43,16 @@ awk '/let text = Host.readFile\(path\)/ {
             echo
         fi
     done < "$compiler/bootstrap/compiler-modules.list"
-    sed '/^package /d; /^import /d' src/*.moi
+    # The published preview still uses the former return spelling. Keep
+    # compatibility confined to the private build, never editor suggestions.
+    if grep -q '^func emptyCompilerScope(' "$compiler/bootstrap/src/pipeline/CompilationPipeline.moi"; then
+        echo 'func lspScopedCompiler(): bool { return true }'
+        sed '/^package /d; /^import /d' src/*.moi runtime/AnalysisScope.moi
+    else
+        echo 'func lspScopedCompiler(): bool { return false }'
+        sed '/^package /d; /^import /d; s/): void {$/): unit {/' src/*.moi
+        echo 'func lspAnalyzeHeaders(facts: FileFacts, source: int[], result: AnalysisResult): unit { let api = AnalysisApi() api.analyzeAtPath(source, facts.analysisUri, result) }'
+    fi
     (
         cd "$compiler/bootstrap"
         find library -type f -name '*.moi' | LC_ALL=C sort > "$stage/library.list"
@@ -51,11 +60,12 @@ awk '/let text = Host.readFile\(path\)/ {
         set --
         while IFS= read -r file; do set -- "$@" "$file"; done < "$stage/library.list"
         test "$#" -gt 0
-        awk -f "$root/scripts/library-index.awk" "$@"
+        awk -f "$root/scripts/library-index.awk" "$@" > "$stage/index.moi"
+        if grep -q '^func emptyCompilerScope(' "$compiler/bootstrap/src/pipeline/CompilationPipeline.moi"; then cat "$stage/index.moi"; else sed 's/): void {$/): unit {/' "$stage/index.moi"; fi
     )
 } > "$stage/server.moi"
 cd "$stage"
-"$tool" server.moi server.s native
+MOIS_NATIVE_SELF_BUILD=1 "$tool" server.moi server.s native
 as -arch arm64 server.s -o server.o
 sdk=$(xcrun --show-sdk-version)
 ld -arch arm64 -platform_version macos "$sdk" "$sdk" -syslibroot "$(xcrun --show-sdk-path)" -lSystem -e _main server.o -o mois-lsp

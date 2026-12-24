@@ -1,0 +1,20 @@
+package mois.lsp
+
+// The compiler recognizes optional types by their canonical package.
+// Keep core headers at the end so receiver probes can shift the source
+// without invalidating offsets or treating user-defined Option as core.
+func lspAnalyzeHeaders(facts: FileFacts, source: int[], result: AnalysisResult): void {
+    let scope = emptyCompilerScope(false)
+    if facts.coreHeaderLength > 0 {
+        scope.addModule(0, textBytes(facts.packageName))
+        scope.addModule(source.len() - facts.coreHeaderLength, textBytes("moilang.library.core"))
+        scope.addImport(0, textBytes("moilang.library.core"))
+        scope.addImport(0, textBytes("moilang.library.core.Some"))
+        scope.addImport(0, textBytes("moilang.library.core.None"))
+    }
+    var image: int[] = []
+    var failure: int[] = []
+    result.reset()
+    compileScopedSource(source, image, source.len(), failure, 1, result, scope)
+    result.setSymbolPath(facts.analysisUri)
+}

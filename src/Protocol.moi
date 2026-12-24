@@ -5,7 +5,7 @@ class Protocol {
         return serverVersion()
     }
 
-    public static method writeRange(writer: JsonWriter, facts: FileFacts, start: int, end: int): unit {
+    public static method writeRange(writer: JsonWriter, facts: FileFacts, start: int, end: int): void {
         writer.beginObject()
         writer.key("start")
         Protocol.writePosition(writer, facts, start)
@@ -14,7 +14,7 @@ class Protocol {
         writer.endObject()
     }
 
-    public static method writePosition(writer: JsonWriter, facts: FileFacts, offset: int): unit {
+    public static method writePosition(writer: JsonWriter, facts: FileFacts, offset: int): void {
         writer.beginObject()
         writer.keyInt("line", facts.positionLine(offset))
         writer.keyInt("character", facts.positionCharacter(offset))
@@ -42,8 +42,8 @@ class Protocol {
 
     public static method idText(id: JsonValue): string {
         if id.raw != "" { return id.raw }
-        if id.kind == 3 { return "\"" + id.text + "\"" }
-        if id.kind == 2 { return lspInt(id.number) }
+        if id.kind == lspJsonId(LspJsonKind.StringValue) { return "\"" + id.text + "\"" }
+        if id.kind == lspJsonId(LspJsonKind.Number) { return lspInt(id.number) }
         return "null"
     }
 
@@ -123,7 +123,7 @@ class Protocol {
         return writer.text()
     }
 
-    public static method tokenTypes(writer: JsonWriter): unit {
+    public static method tokenTypes(writer: JsonWriter): void {
         writer.beginArray()
         writer.stringValue("namespace")
         writer.stringValue("type")
@@ -172,15 +172,15 @@ class Protocol {
     }
 
     public static method lspSymbolKind(kind: int): int {
-        if kind == 1 { return 12 }
-        if kind == 2 { return 23 }
-        if kind == 3 { return 8 }
-        if kind == 4 { return 6 }
-        if kind == 5 { return 5 }
-        if kind == 6 { return 11 }
-        if kind == 7 { return 10 }
-        if kind == 8 { return 11 }
-        if kind == 9 { return 22 }
+        if kind == lspSymbolId(LspSymbolKind.Function) { return 12 }
+        if kind == lspSymbolId(LspSymbolKind.Struct) { return 23 }
+        if kind == lspSymbolId(LspSymbolKind.Field) { return 8 }
+        if kind == lspSymbolId(LspSymbolKind.Method) { return 6 }
+        if kind == lspSymbolId(LspSymbolKind.Class) { return 5 }
+        if kind == lspSymbolId(LspSymbolKind.Trait) { return 11 }
+        if kind == lspSymbolId(LspSymbolKind.Enum) { return 10 }
+        if kind == lspSymbolId(LspSymbolKind.Interface) { return 11 }
+        if kind == lspSymbolId(LspSymbolKind.Variant) { return 22 }
         return 13
     }
 }

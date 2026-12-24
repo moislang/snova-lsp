@@ -36,6 +36,8 @@ class Symbol {
     public var implName: string = ""
     public var isConstructor: bool = false
     public var arity: int = -1
+    // Zero-based argument position. The compiled arity still counts one array.
+    public var restIndex: int = -1
     public var isPrivate: bool = false
     public var isStatic: bool = false
     public var kind: int = 0
@@ -103,6 +105,7 @@ class ImportDecl {
 }
 
 public class FileFacts {
+    public var coreHeaderLength: int = 0
     public var analysisHeaders: string = ""
     public var analysisUri: string = ""
     public var receiverDot: int = -1
@@ -124,10 +127,11 @@ public class FileFacts {
     public var packageName: string = ""
     public var packageEnd: int = 0
 
-    public method reset(text: string): unit {
+    public method reset(text: string): void {
         receiverDot = -1
         receiverType = ""
         analysisUri = ""
+        coreHeaderLength = 0
         analysisHeaders = ""
         semanticResponse = ""
         unicodeOffsets = []
@@ -159,7 +163,7 @@ public class FileFacts {
         lineStarts.push(0)
     }
 
-    public method addToken(kind: int, start: int, length: int, line: int): unit {
+    public method addToken(kind: int, start: int, length: int, line: int): void {
         let token = Token()
         token.kind = kind
         token.start = start
@@ -168,7 +172,7 @@ public class FileFacts {
         tokens.push(token)
     }
 
-    public method error(start: int, end: int, message: string): unit {
+    public method error(start: int, end: int, message: string): void {
         if diagnostics.len() >= 100 { return }
         let item = Diagnostic()
         item.start = start
@@ -190,7 +194,7 @@ public class FileFacts {
         var i = 0
         while i < symbols.len() {
             let s = lspSymbolAt(symbols, i)
-            if s.kind == 4 && s.start <= offset && offset < s.rangeEnd { return s.owner }
+            if s.kind == lspSymbolId(LspSymbolKind.Method) && s.start <= offset && offset < s.rangeEnd { return s.owner }
             i = i + 1
         }
         return -1
@@ -200,7 +204,7 @@ public class FileFacts {
         var i = 0
         while i < symbols.len() {
             let routine = lspSymbolAt(symbols, i)
-            if routine.kind == 4 && routine.isStatic == false && routine.start <= offset && offset < routine.rangeEnd {
+            if routine.kind == lspSymbolId(LspSymbolKind.Method) && routine.isStatic == false && routine.start <= offset && offset < routine.rangeEnd {
                 return routine.owner
             }
             i = i + 1

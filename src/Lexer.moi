@@ -1,15 +1,16 @@
 package mois.lsp
 
-// Lexer for the Moislang subset accepted by the self-hosted compiler and the
-// v0.3.0 toolchain. Keyword ids match the analysis schema where the two
-// compilers share a word. `trait` stays distinct from `interface`.
+// Keep retired identifiers out of the symbol table without reusing their old
+// keyword ids. The editor also runs with compiler snapshots predating MOISL1003.
+func lspReservedIdentifier(): int { return -1 }
+
 class Lexer {
     public var source: int[] = []
     public var index: int = 0
     public var line: int = 1
     public var facts: FileFacts = FileFacts()
 
-    public method lex(target: FileFacts): unit {
+    public method lex(target: FileFacts): void {
         facts = target
         source = facts.bytes
         index = 0
@@ -43,7 +44,7 @@ class Lexer {
         }
     }
 
-    private method lspLexLineComment(): unit {
+    private method lspLexLineComment(): void {
         let start = index
         let startLine = line
         index = index + 2
@@ -53,7 +54,7 @@ class Lexer {
         lspAddToken(facts, 100, start, index - start, startLine)
     }
 
-    private method lspLexBlockComment(): unit {
+    private method lspLexBlockComment(): void {
         let start = index
         let startLine = line
         index = index + 2
@@ -78,7 +79,7 @@ class Lexer {
         }
     }
 
-    private method lspLexString(): unit {
+    private method lspLexString(): void {
         let start = index
         let startLine = line
         index = index + 1
@@ -103,7 +104,7 @@ class Lexer {
         }
     }
 
-    private method lexChar(): unit {
+    private method lexChar(): void {
         let start = index
         let startLine = line
         index = index + 1
@@ -119,7 +120,7 @@ class Lexer {
         lspAddToken(facts, 102, start, index - start, startLine)
     }
 
-    private method lspLexNumber(): unit {
+    private method lspLexNumber(): void {
         let start = index
         let startLine = line
         index = index + 1
@@ -140,7 +141,7 @@ class Lexer {
         lspAddToken(facts, 2, start, index - start, startLine)
     }
 
-    private method lspLexIdent(): unit {
+    private method lspLexIdent(): void {
         let start = index
         let startLine = line
         index = index + 1
@@ -148,7 +149,11 @@ class Lexer {
             index = index + 1
         }
         let spelling = lspPart(source, start, index)
-        lspAddToken(facts, keyword(spelling), start, index - start, startLine)
+        let kind = keyword(spelling)
+        if kind == lspReservedIdentifier() {
+            DiagnosticRanges.reportReserved(facts, start, index, spelling)
+        }
+        lspAddToken(facts, kind, start, index - start, startLine)
     }
 
     private method keyword(spelling: string): int {
@@ -165,13 +170,13 @@ class Lexer {
         if spelling == "while" { return 16 }
         if spelling == "break" { return 47 }
         if spelling == "continue" { return 48 }
-        if spelling == "null" { return 49 }
+        if spelling == "null" || spelling == "mut" || spelling == "async" || spelling == "await" {
+            return lspReservedIdentifier()
+        }
         if spelling == "class" { return 50 }
         if spelling == "enum" { return 51 }
         if spelling == "trait" { return 52 }
         if spelling == "match" { return 53 }
-        if spelling == "async" { return 54 }
-        if spelling == "await" { return 55 }
         if spelling == "pulsar" { return 56 }
         if spelling == "for" { return 57 }
         if spelling == "defer" { return 58 }
@@ -193,7 +198,7 @@ class Lexer {
         return 1
     }
 
-    private method lexPunct(): unit {
+    private method lexPunct(): void {
         let start = index
         let startLine = line
         let piece = lspByte(source, index)
@@ -232,7 +237,7 @@ class Lexer {
         else if piece == "^" { kind = 41 }
         else if piece == "!" { kind = 42 }
         else if piece == "?" { kind = 63 }
-        if kind == 103 {
+        if kind == lspTokenId(LspTokenKind.Invalid) {
             lspError(facts, start, start + 1, "unexpected character")
         }
         lspAddToken(facts, kind, start, 1, startLine)

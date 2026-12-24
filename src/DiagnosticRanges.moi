@@ -4,7 +4,45 @@ import mois.compiler.analysis.result
 
 // Keep all ranges in UTF-8 bytes until Protocol converts them to UTF-16.
 class DiagnosticRanges {
-    public static method refine(facts: FileFacts, names: AnalysisNames, item: Diagnostic): unit {
+    private static method reservedCode(): int { return 1003 }
+
+    // The same spelling may be an invalid identifier or a retired construct.
+    // Avoid a blind replacement, especially for an operation such as task.join().
+    private static method reservedMessage(word: string): string {
+        let prefix = "'" + word + "' is reserved. "
+        if word == "async" { return prefix + "Use pulsar for concurrent tasks." }
+        if word == "await" { return prefix + "Use task.join() to retrieve a task result." }
+        if word == "null" { return prefix + "Use None() for an absent optional value." }
+        if word == "mut" { return prefix + "Use var for a mutable binding." }
+        return prefix + "Choose a different identifier."
+    }
+
+    public static method reportReserved(facts: FileFacts, start: int, end: int, word: string): void {
+        let before = facts.diagnostics.len()
+        lspError(facts, start, end, DiagnosticRanges.reservedMessage(word))
+        if facts.diagnostics.len() > before { facts.diagnostics[before].code = DiagnosticRanges.reservedCode() }
+    }
+
+    // Preserve all local occurrences when the embedded compiler stops at the
+    // first error or predates the reserved-word diagnostic.
+    public static method keepReserved(facts: FileFacts, diagnostics: Diagnostic[]): void {
+        var i = 0
+        while i < facts.diagnostics.len() {
+            let local = lspDiagnosticAt(facts.diagnostics, i)
+            i = i + 1
+            if local.code != DiagnosticRanges.reservedCode() { continue }
+            var j = 0
+            while j < diagnostics.len() && diagnostics[j].start != local.start { j = j + 1 }
+            if j < diagnostics.len() { diagnostics[j] = local }
+            else { diagnostics.push(local) }
+        }
+    }
+
+    public static method refine(facts: FileFacts, names: AnalysisNames, item: Diagnostic): void {
+        if item.code == DiagnosticRanges.reservedCode() {
+            item.message = DiagnosticRanges.reservedMessage(lspPart(facts.bytes, item.start, item.end))
+            return
+        }
         if item.code == 2001 && item.message == "parse error" {
             DiagnosticRanges.syntax(facts, item)
             return
@@ -74,7 +112,7 @@ class DiagnosticRanges {
         DiagnosticRanges.expression(facts, item)
     }
 
-    private static method arguments(facts: FileFacts, item: Diagnostic): unit {
+    private static method arguments(facts: FileFacts, item: Diagnostic): void {
         var i = 0
         while i < facts.calls.len() {
             let call = lspCallSiteAt(facts.calls, i)
@@ -86,23 +124,30 @@ class DiagnosticRanges {
             item.message = "Wrong number of arguments for '" + call.name + "'. Received " + actual + ". Check its declaration."
             if use.targetKind != 1 { return }
             var target = use.targetIndex
-            if facts.symbols[target].kind == 5 {
+            if facts.symbols[target].kind == lspSymbolId(LspSymbolKind.Class) {
                 target = facts.constructorOf(target)
                 if target < 0 { return }
             }
             let symbol = lspSymbolAt(facts.symbols, target)
-            if symbol.kind != 1 && symbol.kind != 4 { return }
+            if symbol.kind != lspSymbolId(LspSymbolKind.Function) && symbol.kind != lspSymbolId(LspSymbolKind.Method) { return }
             if symbol.arity < 0 || symbol.arity == call.arguments { return }
+            var expected = symbol.arity
+            var qualifier = ""
+            if symbol.restIndex >= 0 {
+                if call.arguments >= symbol.restIndex { return }
+                expected = symbol.restIndex
+                qualifier = "at least "
+            }
             var noun = " arguments"
-            if symbol.arity == 1 { noun = " argument" }
-            item.message = "'" + call.name + "' expects " + lspInt(symbol.arity) + noun + ", received " + actual + ". Signature: " + symbol.detail
+            if expected == 1 { noun = " argument" }
+            item.message = "'" + call.name + "' expects " + qualifier + lspInt(expected) + noun + ", received " + actual + ". Signature: " + symbol.detail
             return
         }
     }
 
     // Only suggest a rewrite at a field boundary established by the binder.
     // Adjacent identifiers in a method or separated by comments are not edits.
-    private static method syntax(facts: FileFacts, item: Diagnostic): unit {
+    private static method syntax(facts: FileFacts, item: Diagnostic): void {
         let i = facts.tokenBefore(item.start)
         item.message = "Unexpected end of file. Check the preceding declaration or expression."
         if item.start < item.end {
@@ -116,16 +161,16 @@ class DiagnosticRanges {
             item.end = item.start
             return
         }
-        if prev.kind == 17 && i > 0 && facts.tokens[i - 1].constructorOwner >= 0 &&
+        if prev.kind == lspTokenId(LspTokenKind.OpenParen) && i > 0 && facts.tokens[i - 1].constructorOwner >= 0 &&
             lspTokenText(facts, lspTokenAt(facts.tokens, i - 1)) == "constructor" {
             item.message = "Expected ')' or a parameter such as 'id: int' after 'constructor('."
             item.start = prev.end()
             item.end = item.start
             return
         }
-        if prev.fieldStart && prev.kind == 1 && i + 1 < facts.tokens.len() {
+        if prev.fieldStart && prev.kind == lspTokenId(LspTokenKind.Identifier) && i + 1 < facts.tokens.len() {
             let next = lspTokenAt(facts.tokens, i + 1)
-            if next.start == item.start && next.kind == 1 && next.line == prev.line {
+            if next.start == item.start && next.kind == lspTokenId(LspTokenKind.Identifier) && next.line == prev.line {
                 let first = facts.tokenText(prev)
                 let second = facts.tokenText(next)
                 item.start = prev.start
@@ -140,20 +185,20 @@ class DiagnosticRanges {
             item.message = "Expected ':' and a type after field '" + facts.tokenText(prev) + "'."
         } else if prev.typeColon {
             item.message = "Expected a type after ':'."
-        } else if prev.kind == 27 {
+        } else if prev.kind == lspTokenId(LspTokenKind.Assign) {
             if i + 1 < facts.tokens.len() {
                 let next = facts.tokens[i + 1].kind
                 if next == 1 || next == 2 || next == 3 || next == 4 || next == 5 { return }
             }
             item.message = "Expected an expression after '='."
-        } else if prev.kind == 11 || prev.kind == 12 {
+        } else if prev.kind == lspTokenId(LspTokenKind.Let) || prev.kind == lspTokenId(LspTokenKind.Var) {
             item.message = "Expected a name after '" + facts.tokenText(prev) + "'."
         } else { return }
         item.start = prev.end()
         item.end = item.start
     }
 
-    private static method expression(facts: FileFacts, item: Diagnostic): unit {
+    private static method expression(facts: FileFacts, item: Diagnostic): void {
         var low = 0
         var high = facts.uses.len()
         while low < high {
@@ -185,7 +230,7 @@ class DiagnosticRanges {
         item.end = item.start
     }
 
-    private static method lexical(facts: FileFacts, item: Diagnostic): unit {
+    private static method lexical(facts: FileFacts, item: Diagnostic): void {
         var i = 0
         while i < facts.diagnostics.len() {
             let local = lspDiagnosticAt(facts.diagnostics, i)

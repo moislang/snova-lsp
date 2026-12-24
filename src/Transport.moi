@@ -60,7 +60,7 @@ class Inbox {
 }
 
 class Frames {
-    public static method write(body: string): unit {
+    public static method write(body: string): void {
         Console.print("Content-Length: ")
         Console.print(lspSize(body))
         Console.print("\r\n\r\n")

@@ -6,6 +6,7 @@ class HoverInfo {
 }
 
 class SourceSpan {
+    public var restIndex: int = -1
     public var doc: string = ""
     public var found: bool = false
     public var start: int = 0
@@ -58,8 +59,10 @@ class Query {
         let angle = lspIndex(name, "<")
         if angle >= 0 { name = lspSlice(name, 0, angle) }
         if findTop(facts, name) >= 0 { return result }
-        if use.receiver == "" && name == "readBytes" { return byteReader() }
-        let selected = DeepCompletion.preferred(facts, name, documents, modules)
+        if lspScopedCompiler() == false && use.receiver == "" && name == "readBytes" { return byteReader() }
+        var selected = DeepCompletion.preferred(facts, name, documents, modules)
+        let globalFunction = selected == -1 && use.receiver == ""
+        if globalFunction { selected = DeepCompletion.preferredFunction(facts, name, documents, modules) }
         if selected < 0 { return result }
         var entry = Document()
         if selected < documents.len() { entry = lspDocumentAt(documents, selected) }
@@ -82,13 +85,15 @@ class Query {
                 }
                 i = i + 1
             }
-        } else if calling {
+        } else if calling && globalFunction == false {
             index = entry.facts.constructorOf(owner)
             instance = args
         }
         if index < 0 || entry.facts.symbols[index].isPrivate { return result }
         let symbol = lspSymbolAt(entry.facts.symbols, index)
-        result.label = memberDetail(entry.facts.symbols[owner].detail, instance, symbol.detail, args)
+        result.restIndex = symbol.restIndex
+        if globalFunction { result.label = memberDetail("", "", symbol.detail, args) }
+        else { result.label = memberDetail(entry.facts.symbols[owner].detail, instance, symbol.detail, args) }
         if symbol.isConstructor { result.label = name + args + lspSlice(result.label, lspIndex(result.label, "("), lspSize(result.label)) }
         if entry.path == "moilang.library.runtime.Runtime" && use.name == "argument" { result.label = "Runtime.argument(index: int | string): string" }
         result.doc = symbol.doc
@@ -209,12 +214,16 @@ class Query {
                 let use = lspIdentUseAt(facts.uses, call.useIndex)
                 var symbol = -1
                 if use.targetKind == 1 { symbol = use.targetIndex }
-                if symbol >= 0 && facts.symbols[symbol].kind == 5 {
+                if symbol >= 0 && facts.symbols[symbol].kind == lspSymbolId(LspSymbolKind.Class) {
                     let ctor = facts.constructorOf(symbol)
                     if ctor >= 0 { symbol = ctor }
                 }
                 span.doc = ""
-                if symbol >= 0 { span.doc = facts.symbols[symbol].doc }
+                span.restIndex = -1
+                if symbol >= 0 {
+                    span.doc = facts.symbols[symbol].doc
+                    span.restIndex = facts.symbols[symbol].restIndex
+                }
                 var label = call.name
                 if symbol >= 0 {
                     label = facts.symbols[symbol].detail
@@ -230,11 +239,13 @@ class Query {
                     if foreign.found {
                         label = foreign.label
                         span.doc = foreign.doc
+                        span.restIndex = foreign.restIndex
                     }
                 }
                 if label == "" { label = call.name }
                 span.found = true
                 span.start = active
+                if span.restIndex >= 0 && active > span.restIndex { span.start = span.restIndex }
                 span.label = label
                 nearest = call.open
             }
@@ -258,7 +269,7 @@ class Query {
             let deep = DeepCompletion()
             if Completion.referenceAt(facts, beforeDot) {
                 deep.references(facts, request, beforeDot - 2, items, documents, modules)
-            } else if beforeDot >= 0 && facts.tokens[beforeDot].kind == 26 {
+            } else if beforeDot >= 0 && facts.tokens[beforeDot].kind == lspTokenId(LspTokenKind.Dot) {
                 let first = Receiver.first(facts, beforeDot)
                 if first >= 0 { request.infer(facts, line, character, facts.tokens[first].start) }
                 var instance = ""
@@ -277,13 +288,13 @@ class Query {
                     if Receiver.intrinsic(facts, request, items, instance, first, beforeDot) == false {
                         deep.search(facts, request, items, true, instance, documents, modules)
                     } else { Receiver.reflectionItems(items, request.prefix) }
-                } else if first >= 0 && first == beforeDot - 1 && facts.tokens[first].kind == 1 {
+                } else if first >= 0 && first == beforeDot - 1 && facts.tokens[first].kind == lspTokenId(LspTokenKind.Identifier) {
                     let name = facts.tokenText(facts.tokens[first])
                     deep.staticMembers(facts, request, name, items, documents, modules)
                 }
             } else {
                 if typeContext(facts, offset, prefix) {
-                    addWords("int int8 int16 int32 int64 uint8 uint16 uint32 uint64 string bool unit", prefix, 25, "type", items)
+                    addWords("int int8 int16 int32 int64 uint8 uint16 uint32 uint64 string bool void", prefix, 25, "type", items)
                 } else {
                     addKeywords(prefix, items)
                     let before = facts.tokenBefore(offset)
@@ -294,7 +305,7 @@ class Query {
                 }
                 addVisible(facts, prefix, request.start, items)
                 if typeContext(facts, offset, prefix) == false {
-                    if hasItem(items, "readBytes") == false && score("readBytes", prefix) > 0 {
+                    if lspScopedCompiler() == false && hasItem(items, "readBytes") == false && score("readBytes", prefix) > 0 {
                         let reader = byteReader()
                         addWords("readBytes", prefix, 3, reader.label, items)
                         items[items.len() - 1].doc = reader.doc
@@ -312,7 +323,7 @@ class Query {
         if i < 0 { return false }
         if Completion.referenceAt(facts, i) { return false }
         if facts.tokens[i].typeColon { return true }
-        if facts.tokens[i].kind != 30 && facts.tokens[i].kind != 25 { return false }
+        if facts.tokens[i].kind != lspTokenId(LspTokenKind.Less) && facts.tokens[i].kind != lspTokenId(LspTokenKind.Comma) { return false }
         // A comma inside a nested type is not an argument separator.
         var depth = 0
         while i >= 0 {
@@ -427,14 +438,14 @@ class Query {
             lspStarts(label, "interface ") == false && lspStarts(label, "trait ") == false) { return label }
         let angle = lspIndex(label, "<")
         var i = facts.tokenBefore(start + 1) + 1
-        if angle < 0 || i >= facts.tokens.len() || facts.tokens[i].kind != 30 { return label }
+        if angle < 0 || i >= facts.tokens.len() || facts.tokens[i].kind != lspTokenId(LspTokenKind.Less) { return label }
         let first = facts.tokens[i].start
         var depth = 0
         while i < facts.tokens.len() {
             let token = lspTokenAt(facts.tokens, i)
-            if token.kind == 19 || token.kind == 20 || token.kind == 24 { break }
-            if token.kind == 30 { depth = depth + 1 }
-            if token.kind == 31 || token.kind == 46 {
+            if token.kind == lspTokenId(LspTokenKind.OpenBrace) || token.kind == lspTokenId(LspTokenKind.CloseBrace) || token.kind == lspTokenId(LspTokenKind.Semicolon) { break }
+            if token.kind == lspTokenId(LspTokenKind.Less) { depth = depth + 1 }
+            if token.kind == lspTokenId(LspTokenKind.Greater) || token.kind == lspTokenId(LspTokenKind.ShiftRight) {
                 depth = depth - token.length
                 if depth <= 0 {
                     let end = lspLastIndex(label, ">")
@@ -458,8 +469,8 @@ class Query {
 
     private method localMarkdown(local: Local): string {
         var label = "let"
-        if local.kind == 11 { label = "var" }
-        if local.kind == 12 { label = "param" }
+        if local.kind == lspSymbolId(LspSymbolKind.Variable) { label = "var" }
+        if local.kind == lspSymbolId(LspSymbolKind.Parameter) { label = "param" }
         var text = "```moislang\n" + label + " " + local.name
         if local.displayType != "" { text = text + ": " + local.displayType }
         else if local.typeName != "" { text = text + ": " + local.typeName }
@@ -587,14 +598,14 @@ class Query {
         }
         if low == 0 { return false }
         let token = lspTokenAt(facts.tokens, low - 1)
-        if token.kind == 100 { return offset <= token.end() }
+        if token.kind == lspTokenId(LspTokenKind.LineComment) { return offset <= token.end() }
         if offset == token.end() {
-            if token.kind == 2 { return true }
-            if token.kind == 3 { return token.length == 1 || facts.bytes[offset - 1] != 34 }
-            if token.kind == 101 { return token.length < 4 || facts.bytes[offset - 1] != 47 }
-            if token.kind == 102 { return token.length == 1 || facts.bytes[offset - 1] != 39 }
+            if token.kind == lspTokenId(LspTokenKind.Integer) { return true }
+            if token.kind == lspTokenId(LspTokenKind.StringLiteral) { return token.length == 1 || facts.bytes[offset - 1] != 34 }
+            if token.kind == lspTokenId(LspTokenKind.BlockComment) { return token.length < 4 || facts.bytes[offset - 1] != 47 }
+            if token.kind == lspTokenId(LspTokenKind.Character) { return token.length == 1 || facts.bytes[offset - 1] != 39 }
         }
-        return offset < token.end() && (token.kind == 3 || token.kind == 101 || token.kind == 102)
+        return offset < token.end() && (token.kind == lspTokenId(LspTokenKind.StringLiteral) || token.kind == lspTokenId(LspTokenKind.BlockComment) || token.kind == lspTokenId(LspTokenKind.Character))
     }
 
     public method memberReceiver(facts: FileFacts, offset: int, prefix: string): string {
@@ -644,8 +655,8 @@ class Query {
         while i >= 0 {
             let local = lspLocalAt(facts.locals, i)
             if local.name == receiver && available(facts, local, offset) {
-                if local.displayType != "" { return local.displayType }
-                return local.typeName
+                if local.displayType != "" { return Completion.normalizeType(local.displayType) }
+                return Completion.normalizeType(local.typeName)
             }
             i = i - 1
         }
@@ -664,7 +675,7 @@ class Query {
         return local.name != "_" && offset > local.initializerEnd && visible(facts, local, offset)
     }
 
-    private method addVisible(facts: FileFacts, prefix: string, offset: int, items: CompletionItem[]): unit {
+    private method addVisible(facts: FileFacts, prefix: string, offset: int, items: CompletionItem[]): void {
         var index = facts.locals.len() - 1
         while index >= 0 {
             let local = lspLocalAt(facts.locals, index)
@@ -689,12 +700,12 @@ class Query {
         }
     }
 
-    private method addKeywords(prefix: string, items: CompletionItem[]): unit {
-        let words = "package import func method struct class enum trait interface public private static let var return if else while for match break continue null true false async await pulsar defer in comptime"
+    private method addKeywords(prefix: string, items: CompletionItem[]): void {
+        let words = "package import func method struct class enum trait interface impl public private static let var return if else while for match break continue true false pulsar defer in comptime"
         addWords(words, prefix, 14, "keyword", items)
     }
 
-    private method addWords(words: string, prefix: string, kind: int, detail: string, items: CompletionItem[]): unit {
+    private method addWords(words: string, prefix: string, kind: int, detail: string, items: CompletionItem[]): void {
         let parts = TextCodec.split(words, " ")
         var index = 0
         while index < parts.len() {
@@ -722,15 +733,15 @@ class Query {
     }
 
     private method completionKind(kind: int): int {
-        if kind == 1 { return 3 }
-        if kind == 2 { return 22 }
-        if kind == 3 { return 5 }
-        if kind == 4 { return 2 }
-        if kind == 5 { return 7 }
-        if kind == 6 { return 8 }
-        if kind == 7 { return 13 }
-        if kind == 8 { return 8 }
-        if kind == 9 { return 20 }
+        if kind == lspSymbolId(LspSymbolKind.Function) { return 3 }
+        if kind == lspSymbolId(LspSymbolKind.Struct) { return 22 }
+        if kind == lspSymbolId(LspSymbolKind.Field) { return 5 }
+        if kind == lspSymbolId(LspSymbolKind.Method) { return 2 }
+        if kind == lspSymbolId(LspSymbolKind.Class) { return 7 }
+        if kind == lspSymbolId(LspSymbolKind.Trait) { return 8 }
+        if kind == lspSymbolId(LspSymbolKind.Enum) { return 13 }
+        if kind == lspSymbolId(LspSymbolKind.Interface) { return 8 }
+        if kind == lspSymbolId(LspSymbolKind.Variant) { return 20 }
         return 1
     }
 
@@ -775,17 +786,17 @@ class Query {
     }
 
     private method semanticType(facts: FileFacts, token: Token): int {
-        if token.kind == 100 || token.kind == 101 { return 15 }
-        if token.kind == 3 || token.kind == 102 { return 16 }
-        if token.kind == 2 { return 17 }
-        if token.kind == 10 || token.kind == 61 || token.kind == 64 || token.kind == 76 || token.kind == 77 { return 14 }
+        if token.kind == lspTokenId(LspTokenKind.LineComment) || token.kind == lspTokenId(LspTokenKind.BlockComment) { return 15 }
+        if token.kind == lspTokenId(LspTokenKind.StringLiteral) || token.kind == lspTokenId(LspTokenKind.Character) { return 16 }
+        if token.kind == lspTokenId(LspTokenKind.Integer) { return 17 }
+        if token.kind == lspTokenId(LspTokenKind.Public) || token.kind == lspTokenId(LspTokenKind.Private) || token.kind == lspTokenId(LspTokenKind.Static) || token.kind == lspTokenId(LspTokenKind.Override) || token.kind == lspTokenId(LspTokenKind.Protected) { return 14 }
         if isKeyword(token.kind) { return 13 }
-        if token.kind != 1 { return -1 }
+        if token.kind != lspTokenId(LspTokenKind.Identifier) { return -1 }
         let symbol = symbolAt(facts, token.start)
         if symbol >= 0 { return symbolToken(facts.symbols[symbol].kind) }
         let local = localAt(facts, token.start)
         if local >= 0 {
-            if facts.locals[local].kind == 12 { return 7 }
+            if facts.locals[local].kind == lspSymbolId(LspSymbolKind.Parameter) { return 7 }
             return 8
         }
         let use = useAt(facts, token.start)
@@ -793,7 +804,7 @@ class Query {
             let item = lspIdentUseAt(facts.uses, use)
             if item.targetKind == 1 { return symbolToken(facts.symbols[item.targetIndex].kind) }
             if item.targetKind == 2 {
-                if facts.locals[item.targetIndex].kind == 12 { return 7 }
+                if facts.locals[item.targetIndex].kind == lspSymbolId(LspSymbolKind.Parameter) { return 7 }
                 return 8
             }
         }
@@ -805,23 +816,23 @@ class Query {
     }
 
     private method symbolToken(kind: int): int {
-        if kind == 1 { return 11 }
-        if kind == 2 { return 5 }
-        if kind == 3 { return 9 }
-        if kind == 4 { return 12 }
-        if kind == 5 { return 2 }
-        if kind == 6 { return 4 }
-        if kind == 7 { return 3 }
-        if kind == 8 { return 4 }
-        if kind == 9 { return 10 }
+        if kind == lspSymbolId(LspSymbolKind.Function) { return 11 }
+        if kind == lspSymbolId(LspSymbolKind.Struct) { return 5 }
+        if kind == lspSymbolId(LspSymbolKind.Field) { return 9 }
+        if kind == lspSymbolId(LspSymbolKind.Method) { return 12 }
+        if kind == lspSymbolId(LspSymbolKind.Class) { return 2 }
+        if kind == lspSymbolId(LspSymbolKind.Trait) { return 4 }
+        if kind == lspSymbolId(LspSymbolKind.Enum) { return 3 }
+        if kind == lspSymbolId(LspSymbolKind.Interface) { return 4 }
+        if kind == lspSymbolId(LspSymbolKind.Variant) { return 10 }
         return 1
     }
 
     private method isKeyword(kind: int): bool {
-        if kind >= 4 && kind <= 16 { return true }
-        if kind >= 47 && kind <= 61 { return true }
-        if kind >= 64 && kind <= 69 { return true }
-        if kind == 74 || kind == 75 { return true }
+        if kind >= lspTokenId(LspTokenKind.True) && kind <= lspTokenId(LspTokenKind.While) { return true }
+        if kind >= lspTokenId(LspTokenKind.Break) && kind <= lspTokenId(LspTokenKind.Private) { return true }
+        if kind >= lspTokenId(LspTokenKind.Static) && kind <= lspTokenId(LspTokenKind.Const) { return true }
+        if kind == lspTokenId(LspTokenKind.As) || kind == lspTokenId(LspTokenKind.Is) { return true }
         return false
     }
 }
@@ -856,7 +867,7 @@ class MemberTypes {
         return []
     }
 
-    public method bind(declaration: string, instance: string): unit {
+    public method bind(declaration: string, instance: string): void {
         let keys = arguments(declaration)
         let args = arguments(instance)
         var i = 0

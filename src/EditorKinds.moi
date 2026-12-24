@@ -1,0 +1,206 @@
+package mois.lsp
+
+// Stable IDs at the editor token, symbol and protocol boundaries.
+enum LspTokenKind {
+    Identifier,
+    Integer,
+    StringLiteral,
+    True,
+    False,
+    Package,
+    Import,
+    Struct,
+    Function,
+    Public,
+    Let,
+    Var,
+    Return,
+    If,
+    Else,
+    While,
+    OpenParen,
+    CloseParen,
+    OpenBrace,
+    CloseBrace,
+    OpenBracket,
+    CloseBracket,
+    Colon,
+    Semicolon,
+    Comma,
+    Dot,
+    Assign,
+    Less,
+    Greater,
+    GreaterEqual,
+    Ampersand,
+    ShiftRight,
+    Break,
+    Continue,
+    Class,
+    Enum,
+    Trait,
+    Match,
+    Pulsar,
+    For,
+    Defer,
+    In,
+    Method,
+    Private,
+    Optional,
+    Static,
+    Interface,
+    Const,
+    Annotation,
+    As,
+    Is,
+    Override,
+    Protected,
+    LineComment,
+    BlockComment,
+    Character,
+    Invalid
+}
+
+func lspTokenId(value: LspTokenKind): int {
+    return match value {
+        LspTokenKind.Identifier -> 1,
+        LspTokenKind.Integer -> 2,
+        LspTokenKind.StringLiteral -> 3,
+        LspTokenKind.True -> 4,
+        LspTokenKind.False -> 5,
+        LspTokenKind.Package -> 6,
+        LspTokenKind.Import -> 7,
+        LspTokenKind.Struct -> 8,
+        LspTokenKind.Function -> 9,
+        LspTokenKind.Public -> 10,
+        LspTokenKind.Let -> 11,
+        LspTokenKind.Var -> 12,
+        LspTokenKind.Return -> 13,
+        LspTokenKind.If -> 14,
+        LspTokenKind.Else -> 15,
+        LspTokenKind.While -> 16,
+        LspTokenKind.OpenParen -> 17,
+        LspTokenKind.CloseParen -> 18,
+        LspTokenKind.OpenBrace -> 19,
+        LspTokenKind.CloseBrace -> 20,
+        LspTokenKind.OpenBracket -> 21,
+        LspTokenKind.CloseBracket -> 22,
+        LspTokenKind.Colon -> 23,
+        LspTokenKind.Semicolon -> 24,
+        LspTokenKind.Comma -> 25,
+        LspTokenKind.Dot -> 26,
+        LspTokenKind.Assign -> 27,
+        LspTokenKind.Less -> 30,
+        LspTokenKind.Greater -> 31,
+        LspTokenKind.GreaterEqual -> 33,
+        LspTokenKind.Ampersand -> 39,
+        LspTokenKind.ShiftRight -> 46,
+        LspTokenKind.Break -> 47,
+        LspTokenKind.Continue -> 48,
+        LspTokenKind.Class -> 50,
+        LspTokenKind.Enum -> 51,
+        LspTokenKind.Trait -> 52,
+        LspTokenKind.Match -> 53,
+        LspTokenKind.Pulsar -> 56,
+        LspTokenKind.For -> 57,
+        LspTokenKind.Defer -> 58,
+        LspTokenKind.In -> 59,
+        LspTokenKind.Method -> 60,
+        LspTokenKind.Private -> 61,
+        LspTokenKind.Optional -> 63,
+        LspTokenKind.Static -> 64,
+        LspTokenKind.Interface -> 65,
+        LspTokenKind.Const -> 69,
+        LspTokenKind.Annotation -> 70,
+        LspTokenKind.As -> 74,
+        LspTokenKind.Is -> 75,
+        LspTokenKind.Override -> 76,
+        LspTokenKind.Protected -> 77,
+        LspTokenKind.LineComment -> 100,
+        LspTokenKind.BlockComment -> 101,
+        LspTokenKind.Character -> 102,
+        LspTokenKind.Invalid -> 103
+    }
+}
+
+enum LspSymbolKind {
+    Function,
+    Struct,
+    Field,
+    Method,
+    Class,
+    Trait,
+    Enum,
+    Interface,
+    Variant,
+    Binding,
+    Variable,
+    Parameter
+}
+
+func lspSymbolId(value: LspSymbolKind): int {
+    return match value {
+        LspSymbolKind.Function -> 1,
+        LspSymbolKind.Struct -> 2,
+        LspSymbolKind.Field -> 3,
+        LspSymbolKind.Method -> 4,
+        LspSymbolKind.Class -> 5,
+        LspSymbolKind.Trait -> 6,
+        LspSymbolKind.Enum -> 7,
+        LspSymbolKind.Interface -> 8,
+        LspSymbolKind.Variant -> 9,
+        LspSymbolKind.Binding -> 10,
+        LspSymbolKind.Variable -> 11,
+        LspSymbolKind.Parameter -> 12
+    }
+}
+
+enum LspJsonKind {
+    Boolean,
+    Number,
+    StringValue,
+    Array,
+    Object,
+    Missing
+}
+
+func lspJsonId(value: LspJsonKind): int {
+    return match value {
+        LspJsonKind.Boolean -> 1,
+        LspJsonKind.Number -> 2,
+        LspJsonKind.StringValue -> 3,
+        LspJsonKind.Array -> 4,
+        LspJsonKind.Object -> 5,
+        LspJsonKind.Missing -> -1
+    }
+}
+
+enum LspCompletionKind {
+    Method,
+    Function,
+    Variable,
+    Keyword
+}
+
+func lspCompletionId(value: LspCompletionKind): int {
+    return match value {
+        LspCompletionKind.Method -> 2,
+        LspCompletionKind.Function -> 3,
+        LspCompletionKind.Variable -> 6,
+        LspCompletionKind.Keyword -> 14
+    }
+}
+
+enum LspFileChangeKind {
+    Created,
+    Changed,
+    Deleted
+}
+
+func lspFileChangeId(value: LspFileChangeKind): int {
+    return match value {
+        LspFileChangeKind.Created -> 1,
+        LspFileChangeKind.Changed -> 2,
+        LspFileChangeKind.Deleted -> 3
+    }
+}

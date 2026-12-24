@@ -254,8 +254,20 @@ instance methods, including methods from an `impl` in the class file.
 Constructors are excluded from selectors. Private members are visible
 only inside their owner. For example, `Console.` offers `print`,
 `printline`, `println` and `readln`. With `import moilang.library.io.Console`,
-`let name = Console.readln()` reads one line as a string. File input
-uses `readBytes(path)` and returns a byte array.
+`let name = Console.readln()` reads one line as a string. With the scoped compiler,
+file access goes through library APIs. The preview compiler also exposes
+the earlier `readBytes(path)` builtin.
+
+### Optional types and variadic calls
+
+Build with matching Moi sources and compiler (tested against `3654096`).
+The editor resolves `T?` as `Option<T>` and suggests `Some(value)` and
+`None()` in optional contexts. Import the factories from `moilang.library.core`.
+`T?[]` is an array of options and `T[]?` is an optional array.
+For `func join(first: int, rest: int...)`, signature help keeps `rest`
+active throughout `join(1, xs..., 3, 4)`. The editor flags each use of
+`async`, `await`, `mut` or `null` as an identifier with `MOISL1003`.
+Use `parallelForEach(1, consumer)` and `Pulsar.join()` for task execution.
 
 Member lookup prefers a declaration in the current file, then the same
 package, an explicit type or library file import, and finally a package

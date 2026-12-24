@@ -23,12 +23,47 @@ func selfTest(): int {
     fails = fails + testJson()
     fails = fails + testFraming()
     fails = fails + testAnalysis()
+    fails = fails + testLanguageSurface()
     if fails == 0 {
         Console.printline("ok")
     } else {
         Console.printline("failed " + lspInt(fails))
     }
     return fails
+}
+
+func testLanguageSurface(): int {
+    let invalid = analyzeText("func f(): void { let async = 1 let await = 2 let mut = 3 let null = 4 }")
+    CompilerAnalysis.apply(invalid, "file:///invalid.moi", "")
+    var count = 0
+    var index = 0
+    while index < invalid.diagnostics.len() {
+        if invalid.diagnostics[index].code == 1003 { count = count + 1 }
+        index = index + 1
+    }
+    if count != 4 { return lspFail("reserved words") }
+    let valid = analyzeText("func f(): string { let muted = \"null async\" // await mut\n return muted }")
+    if valid.diagnostics.len() != 0 { return lspFail("strings and comments") }
+    if Completion.normalizeType("T?[]") != "Option<T>[]" { return lspFail("optional elements") }
+    if Completion.normalizeType("T[]?") != "Option<T[]>" { return lspFail("optional array") }
+    let query = Query()
+    let facts = analyzeText("func join(first: int, rest: int...): int { return first }\nfunc f(xs: int[]): int { return join(1, xs..., 3, 4) }")
+    let offset = lspIndex(facts.source, "4)")
+    let span = query.signature(facts, facts.positionLine(offset), facts.positionCharacter(offset))
+    if span.found == false || span.start != 1 || lspContains(span.label, "int...") == false {
+        return lspFail("variadic signature " + span.label + " parameter " + lspInt(span.start))
+    }
+    if lspScopedCompiler() {
+        let editor = Server()
+        Library.load(editor.modules)
+        let sample = Document()
+        sample.uri = "file:///optional.moi"
+        sample.facts = editor.analyze("package demo\nimport moilang.library.core.Some\nimport moilang.library.core.None\nfunc pick(ok: bool): int? { if ok { return Some(42) } return None() }")
+        editor.analyzeDocument(sample)
+        if sample.facts.coreHeaderLength == 0 { return lspFail("optional headers") }
+        if sample.facts.diagnostics.len() != 0 { return lspFail("optional analysis " + sample.facts.diagnostics[0].message) }
+    }
+    return pass("language surface")
 }
 
 func testCodec(): int {

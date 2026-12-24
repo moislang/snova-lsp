@@ -10,7 +10,7 @@ class Binder {
     public var scopes: int[] = []
     public var owners: int[] = []
 
-    public method bind(target: FileFacts): unit {
+    public method bind(target: FileFacts): void {
         facts = target
         index = 0
         scopes = []
@@ -21,23 +21,23 @@ class Binder {
             index = skipModifiers(index)
             if index >= facts.tokens.len() { break }
             let kind = kindAt(index)
-            if kind == 6 {
+            if kind == lspTokenId(LspTokenKind.Package) {
                 index = readQualified(index + 1, true)
-            } else if kind == 7 {
+            } else if kind == lspTokenId(LspTokenKind.Import) {
                 index = readQualified(index + 1, false)
-            } else if kind == 9 || kind == 60 {
+            } else if kind == lspTokenId(LspTokenKind.Function) || kind == lspTokenId(LspTokenKind.Method) {
                 index = readRoutine(index, currentOwner())
-            } else if kind == 8 || kind == 50 || kind == 51 || kind == 52 || kind == 65 {
+            } else if kind == lspTokenId(LspTokenKind.Struct) || kind == lspTokenId(LspTokenKind.Class) || kind == lspTokenId(LspTokenKind.Enum) || kind == lspTokenId(LspTokenKind.Trait) || kind == lspTokenId(LspTokenKind.Interface) {
                 index = readType(index)
-            } else if kind == 11 || kind == 12 || kind == 69 {
+            } else if kind == lspTokenId(LspTokenKind.Let) || kind == lspTokenId(LspTokenKind.Var) || kind == lspTokenId(LspTokenKind.Const) {
                 index = readBinding(index, false)
             } else if wordAt(index) == "impl" {
                 index = readImpl(index)
-            } else if kind == 100 || kind == 101 || kind == 70 {
+            } else if kind == lspTokenId(LspTokenKind.LineComment) || kind == lspTokenId(LspTokenKind.BlockComment) || kind == lspTokenId(LspTokenKind.Annotation) {
                 index = skipAnnotation(index)
-            } else if kind == 19 {
+            } else if kind == lspTokenId(LspTokenKind.OpenBrace) {
                 index = readBlock(index)
-            } else if kind == 24 {
+            } else if kind == lspTokenId(LspTokenKind.Semicolon) {
                 index = index + 1
             } else {
                 lspError(facts, tokenAt(index).start, lspTokenEnd(tokenAt(index)), "expected a declaration")
@@ -66,24 +66,24 @@ class Binder {
         let keyword = tokenAt(index)
         let typeKind = symbolKindForType(keyword.kind)
         index = index + 1
-        if kindAt(index) != 1 {
+        if kindAt(index) != lspTokenId(LspTokenKind.Identifier) {
             lspError(facts, keyword.start, keyword.end(), "expected a type name")
             return index
         }
         let name = tokenAt(index)
         index = index + 1
         index = skipAngles(index)
-        if typeKind == 5 && kindAt(index) == 23 {
+        if typeKind == lspSymbolId(LspSymbolKind.Class) && kindAt(index) == lspTokenId(LspTokenKind.Colon) {
             index = skipType(index + 1)
-            while kindAt(index) == 25 { index = skipType(index + 1) }
+            while kindAt(index) == lspTokenId(LspTokenKind.Comma) { index = skipType(index + 1) }
         }
         let header = skipUntilBrace(index)
         index = header
         let symbol = addSymbol(typeKind, lspTokenText(facts, name), name.start, name.length, keyword.start, currentOwner())
-        symbol.isPrivate = modifier(at, 61)
+        symbol.isPrivate = modifier(at, lspTokenId(LspTokenKind.Private))
         symbol.detail = detailUntil(keyword.start, index)
         symbol.doc = leadingDoc(keyword.start)
-        if kindAt(index) != 19 {
+        if kindAt(index) != lspTokenId(LspTokenKind.OpenBrace) {
             symbol.rangeEnd = name.end()
             return index
         }
@@ -97,28 +97,28 @@ class Binder {
             let kind = kindAt(index)
             // A bare class member may still be a partially typed constructor.
             // "constructor: Type" remains a normal field.
-            let candidate = typeKind == 5 && kind == 1 && kindAt(index + 1) != 23
+            let candidate = typeKind == lspSymbolId(LspSymbolKind.Class) && kind == lspTokenId(LspTokenKind.Identifier) && kindAt(index + 1) != lspTokenId(LspTokenKind.Colon)
             if candidate {
                 let member = tokenAt(index)
                 member.constructorOwner = currentOwner()
             }
             let initializing = candidate && wordAt(index) == "constructor"
-            if initializing == false && (typeKind == 2 || typeKind == 5) && (kind == 1 || kind == 11 || kind == 12) {
+            if initializing == false && (typeKind == lspSymbolId(LspSymbolKind.Struct) || typeKind == lspSymbolId(LspSymbolKind.Class)) && (kind == lspTokenId(LspTokenKind.Identifier) || kind == lspTokenId(LspTokenKind.Let) || kind == lspTokenId(LspTokenKind.Var)) {
                 var first = index
-                if kind != 1 { first = first + 1 }
+                if kind != lspTokenId(LspTokenKind.Identifier) { first = first + 1 }
                 let field = tokenAt(first)
                 field.fieldStart = true
             }
-            if kind == 20 { index = index + 1; break }
-            if kind == 9 || kind == 60 || (initializing && kindAt(index + 1) == 17) {
+            if kind == lspTokenId(LspTokenKind.CloseBrace) { index = index + 1; break }
+            if kind == lspTokenId(LspTokenKind.Function) || kind == lspTokenId(LspTokenKind.Method) || (initializing && kindAt(index + 1) == lspTokenId(LspTokenKind.OpenParen)) {
                 index = readRoutine(index, currentOwner())
-            } else if kind == 11 || kind == 12 || kind == 69 {
+            } else if kind == lspTokenId(LspTokenKind.Let) || kind == lspTokenId(LspTokenKind.Var) || kind == lspTokenId(LspTokenKind.Const) {
                 index = readBinding(index, false)
-            } else if kind == 1 {
+            } else if kind == lspTokenId(LspTokenKind.Identifier) {
                 index = readMemberName(index, typeKind)
-            } else if kind == 19 {
+            } else if kind == lspTokenId(LspTokenKind.OpenBrace) {
                 index = readBlock(index)
-            } else if kind == 24 || kind == 25 {
+            } else if kind == lspTokenId(LspTokenKind.Semicolon) || kind == lspTokenId(LspTokenKind.Comma) {
                 index = index + 1
             } else {
                 index = index + 1
@@ -133,28 +133,30 @@ class Binder {
         index = at
         let name = tokenAt(index)
         let next = kindAt(index + 1)
-        if typeKind == 7 && (next == 17 || next == 25 || next == 20 || next == 27) {
+        if typeKind == lspSymbolId(LspSymbolKind.Enum) && (next == 17 || next == 25 || next == 20 || next == 27) {
             let symbol = addSymbol(9, lspTokenText(facts, name), name.start, name.length, name.start, currentOwner())
             symbol.detail = lspTokenText(facts, name)
             symbol.doc = leadingDoc(name.start)
             index = index + 1
             if next == 17 { index = skipBalanced(index) }
             symbol.rangeEnd = tokenAt(index).start
-            if kindAt(index) == 25 { index = index + 1 }
+            if kindAt(index) == lspTokenId(LspTokenKind.Comma) { index = index + 1 }
             return index
         }
         if next == 23 {
             markTypeColon(index + 1)
             let symbol = addSymbol(3, lspTokenText(facts, name), name.start, name.length, name.start, currentOwner())
-            symbol.isPrivate = modifier(at, 61) || modifier(at, 77)
+            symbol.isPrivate = modifier(at, lspTokenId(LspTokenKind.Private)) || modifier(at, 77)
             index = index + 2
-            if kindAt(index) == 1 { symbol.typeName = lspTokenText(facts, tokenAt(index)) }
+            if kindAt(index) == lspTokenId(LspTokenKind.Identifier) { symbol.typeName = lspTokenText(facts, tokenAt(index)) }
+            let first = tokenAt(index)
             index = skipType(index)
+            if lspEnds(detailUntil(first.start, index), "?") { symbol.typeName = "Option" }
             symbol.detail = detailUntil(name.start, index)
             symbol.rangeEnd = tokenAt(index).start
             symbol.doc = leadingDoc(name.start)
-            if kindAt(index) == 27 { index = skipSemicolon(index + 1) }
-            if kindAt(index) == 24 { index = index + 1 }
+            if kindAt(index) == lspTokenId(LspTokenKind.Assign) { index = skipSemicolon(index + 1) }
+            if kindAt(index) == lspTokenId(LspTokenKind.Semicolon) { index = index + 1 }
             return index
         }
         index = index + 1
@@ -163,14 +165,14 @@ class Binder {
 
     private method readImpl(at: int): int {
         index = skipUntilBrace(at + 1)
-        if kindAt(index) != 19 { return index }
-        if kindAt(at + 2) != 57 || kindAt(at + 3) != 1 { return readBlock(index) }
+        if kindAt(index) != lspTokenId(LspTokenKind.OpenBrace) { return index }
+        if kindAt(at + 2) != lspTokenId(LspTokenKind.For) || kindAt(at + 3) != lspTokenId(LspTokenKind.Identifier) { return readBlock(index) }
         let target = wordAt(at + 3)
         index = index + 1
-        while index < facts.tokens.len() && kindAt(index) != 20 {
+        while index < facts.tokens.len() && kindAt(index) != lspTokenId(LspTokenKind.CloseBrace) {
             index = skipModifiers(index)
-            if kindAt(index) == 20 { break }
-            if kindAt(index) == 60 || kindAt(index) == 9 {
+            if kindAt(index) == lspTokenId(LspTokenKind.CloseBrace) { break }
+            if kindAt(index) == lspTokenId(LspTokenKind.Method) || kindAt(index) == lspTokenId(LspTokenKind.Function) {
                 let first = facts.symbols.len()
                 index = readRoutine(index, -1)
                 if first < facts.symbols.len() {
@@ -179,17 +181,17 @@ class Binder {
                 }
             } else { index = index + 1 }
         }
-        if kindAt(index) == 20 { index = index + 1 }
+        if kindAt(index) == lspTokenId(LspTokenKind.CloseBrace) { index = index + 1 }
         return index
     }
 
-    // Modifiers may be combined, for example private static async method.
+    // Modifiers may be combined, for example private static method.
     private method modifier(at: int, wanted: int): bool {
         var i = at - 1
         while i >= 0 {
             let k = kindAt(i)
             if k == wanted { return true }
-            if k != 10 && k != 61 && k != 64 && k != 54 && k != 56 && k != 76 && k != 77 { break }
+            if k != lspTokenId(LspTokenKind.Public) && k != lspTokenId(LspTokenKind.Private) && k != lspTokenId(LspTokenKind.Static) && k != lspTokenId(LspTokenKind.Pulsar) && k != lspTokenId(LspTokenKind.Override) && k != lspTokenId(LspTokenKind.Protected) { break }
             i = i - 1
         }
         return false
@@ -198,9 +200,9 @@ class Binder {
     private method readRoutine(at: int, owner: int): int {
         index = at
         let keyword = tokenAt(index)
-        let initializing = keyword.kind == 1 && owner >= 0
+        let initializing = keyword.kind == lspTokenId(LspTokenKind.Identifier) && owner >= 0
         if initializing == false { index = index + 1 }
-        if kindAt(index) != 1 {
+        if kindAt(index) != lspTokenId(LspTokenKind.Identifier) {
             lspError(facts, keyword.start, keyword.end(), "expected a function name")
             return index
         }
@@ -208,53 +210,65 @@ class Binder {
         index = index + 1
         index = skipAngles(index)
         var routineKind = 1
-        if keyword.kind == 60 || owner >= 0 { routineKind = 4 }
+        if keyword.kind == lspTokenId(LspTokenKind.Method) || owner >= 0 { routineKind = 4 }
         let symbol = addSymbol(routineKind, lspTokenText(facts, name), name.start, name.length, keyword.start, owner)
         symbol.doc = leadingDoc(keyword.start)
         symbol.isConstructor = initializing
-        symbol.isStatic = modifier(at, 64)
-        symbol.schedulesTask = modifier(at, 54) || modifier(at, 56)
-        symbol.isPrivate = modifier(at, 61) || modifier(at, 77)
+        symbol.isStatic = modifier(at, lspTokenId(LspTokenKind.Static))
+        symbol.schedulesTask = modifier(at, lspTokenId(LspTokenKind.Pulsar))
+        symbol.isPrivate = modifier(at, lspTokenId(LspTokenKind.Private)) || modifier(at, 77)
         let scope = pushScope(name.start)
-        if kindAt(index) == 17 {
+        if kindAt(index) == lspTokenId(LspTokenKind.OpenParen) {
+            symbol.arity = 0
             index = index + 1
-            while index < facts.tokens.len() && kindAt(index) != 18 {
+            while index < facts.tokens.len() && kindAt(index) != lspTokenId(LspTokenKind.CloseParen) {
                 index = skipModifiers(index)
-                if kindAt(index) == 1 {
+                if kindAt(index) == lspTokenId(LspTokenKind.Identifier) {
                     let param = tokenAt(index)
                     lspAddLocal(12, lspTokenText(facts, param), param, scope, readParamType(index + 1))
                     index = index + 1
-                    if kindAt(index) == 23 {
+                    if kindAt(index) == lspTokenId(LspTokenKind.Colon) {
                         markTypeColon(index)
                         let first = tokenAt(index + 1)
                         index = skipType(index + 1)
-                        facts.locals[facts.locals.len() - 1].displayType = detailUntil(first.start, index)
+                        let local = lspLocalAt(facts.locals, facts.locals.len() - 1)
+                        let declared = detailUntil(first.start, index)
+                        local.displayType = declared
+                        if lspEnds(declared, "...") {
+                            symbol.restIndex = symbol.arity
+                            let element = lspTrim(lspSlice(declared, 0, lspSize(declared) - 3))
+                            local.displayType = Completion.normalizeType(element) + "[]"
+                            local.typeName = local.displayType
+                        } else if lspEnds(declared, "?") { local.typeName = "Option" }
                     }
-                    if kindAt(index) == 27 { index = skipComma(index + 1) }
-                } else if kindAt(index) == 25 {
+                    symbol.arity = symbol.arity + 1
+                    if kindAt(index) == lspTokenId(LspTokenKind.Assign) { index = skipComma(index + 1) }
+                } else if kindAt(index) == lspTokenId(LspTokenKind.Comma) {
                     index = index + 1
-                } else if kindAt(index) == 18 {
+                } else if kindAt(index) == lspTokenId(LspTokenKind.CloseParen) {
                     break
                 } else {
                     index = index + 1
                 }
             }
-            if kindAt(index) == 18 { index = index + 1 }
+            if kindAt(index) == lspTokenId(LspTokenKind.CloseParen) { index = index + 1 }
         }
-        if kindAt(index) == 23 {
+        if kindAt(index) == lspTokenId(LspTokenKind.Colon) {
             markTypeColon(index)
             index = index + 1
-            if kindAt(index) == 1 { symbol.typeName = lspTokenText(facts, tokenAt(index)) }
+            if kindAt(index) == lspTokenId(LspTokenKind.Identifier) { symbol.typeName = lspTokenText(facts, tokenAt(index)) }
+            let first = tokenAt(index)
             index = skipType(index)
+            if lspEnds(detailUntil(first.start, index), "?") { symbol.typeName = "Option" }
         }
         symbol.detail = detailUntil(keyword.start, index)
-        if kindAt(index) == 19 {
+        if kindAt(index) == lspTokenId(LspTokenKind.OpenBrace) {
             let end = matchingEnd(index)
             symbol.rangeEnd = end
             index = readBlock(index)
         } else {
             symbol.rangeEnd = name.end()
-            if kindAt(index) == 24 { index = index + 1 }
+            if kindAt(index) == lspTokenId(LspTokenKind.Semicolon) { index = index + 1 }
         }
         closeScope(scope, symbol.rangeEnd)
         return index
@@ -264,23 +278,24 @@ class Binder {
         index = at
         let keyword = tokenAt(index)
         index = index + 1
-        if kindAt(index) != 1 { return index }
+        if kindAt(index) != lspTokenId(LspTokenKind.Identifier) { return index }
         let name = tokenAt(index)
         var typeName = ""
         var display = ""
         var initializerEnd = 0
         index = index + 1
-        if kindAt(index) == 23 {
+        if kindAt(index) == lspTokenId(LspTokenKind.Colon) {
             markTypeColon(index)
             index = index + 1
-            if kindAt(index) == 1 { typeName = lspTokenText(facts, tokenAt(index)) }
+            if kindAt(index) == lspTokenId(LspTokenKind.Identifier) { typeName = lspTokenText(facts, tokenAt(index)) }
             let first = tokenAt(index)
             index = skipType(index)
             display = detailUntil(first.start, index)
+            if lspEnds(display, "?") { typeName = "Option" }
         }
-        if kindAt(index) == 27 {
+        if kindAt(index) == lspTokenId(LspTokenKind.Assign) {
             index = index + 1
-            if typeName == "" && kindAt(index) == 1 {
+            if typeName == "" && kindAt(index) == lspTokenId(LspTokenKind.Identifier) {
                 // The qualifier of a call is not its result type. Retain a
                 // constructor hint only when the RHS starts with a type name.
                 let paren = callParen(index + 1)
@@ -288,6 +303,10 @@ class Binder {
                 if paren >= 0 && initial >= 65 && initial <= 90 && kindAt(skipBalanced(paren)) != 26 {
                     typeName = lspTokenText(facts, tokenAt(index))
                     if paren > index + 1 { display = detailUntil(tokenAt(index).start, paren) }
+                    if optionFactory(typeName) {
+                        typeName = "Option"
+                        if display != "" { display = "Option" + lspSlice(display, lspIndex(display, "<"), lspSize(display)) }
+                    }
                 }
             }
             index = skipSemicolon(index)
@@ -295,41 +314,41 @@ class Binder {
         }
         if inBlock || owners.len() == 0 {
             var localKind = 11
-            if keyword.kind == 11 || keyword.kind == 69 { localKind = 10 }
+            if keyword.kind == lspTokenId(LspTokenKind.Let) || keyword.kind == lspTokenId(LspTokenKind.Const) { localKind = 10 }
             lspAddLocal(localKind, lspTokenText(facts, name), name, currentScope(), typeName)
             facts.locals[facts.locals.len() - 1].displayType = display
             facts.locals[facts.locals.len() - 1].initializerEnd = initializerEnd
         } else {
             let symbol = addSymbol(3, lspTokenText(facts, name), name.start, name.length, keyword.start, currentOwner())
-            symbol.isPrivate = modifier(at, 61) || modifier(at, 77)
+            symbol.isPrivate = modifier(at, lspTokenId(LspTokenKind.Private)) || modifier(at, 77)
             symbol.typeName = typeName
             symbol.detail = detailUntil(keyword.start, index)
             symbol.rangeEnd = tokenAt(index).start
             symbol.doc = leadingDoc(keyword.start)
         }
-        if kindAt(index) == 24 { index = index + 1 }
+        if kindAt(index) == lspTokenId(LspTokenKind.Semicolon) { index = index + 1 }
         return index
     }
 
     private method readBlock(at: int): int {
         index = at
-        if kindAt(index) != 19 { return index }
+        if kindAt(index) != lspTokenId(LspTokenKind.OpenBrace) { return index }
         let scope = pushScope(tokenAt(index).start)
         index = index + 1
-        while index < facts.tokens.len() && kindAt(index) != 20 {
+        while index < facts.tokens.len() && kindAt(index) != lspTokenId(LspTokenKind.CloseBrace) {
             let mark = index
             let kind = kindAt(index)
-            if kind == 11 || kind == 12 || kind == 69 {
+            if kind == lspTokenId(LspTokenKind.Let) || kind == lspTokenId(LspTokenKind.Var) || kind == lspTokenId(LspTokenKind.Const) {
                 index = readBinding(index, true)
-            } else if kind == 19 {
+            } else if kind == lspTokenId(LspTokenKind.OpenBrace) {
                 index = readBlock(index)
-            } else if kind == 9 || kind == 60 {
+            } else if kind == lspTokenId(LspTokenKind.Function) || kind == lspTokenId(LspTokenKind.Method) {
                 index = readRoutine(index, currentOwner())
-            } else if kind == 57 {
+            } else if kind == lspTokenId(LspTokenKind.For) {
                 index = readFor(index)
-            } else if kind == 1 {
+            } else if kind == lspTokenId(LspTokenKind.Identifier) {
                 index = readIdent(index)
-            } else if kind == 100 || kind == 101 {
+            } else if kind == lspTokenId(LspTokenKind.LineComment) || kind == lspTokenId(LspTokenKind.BlockComment) {
                 index = index + 1
             } else {
                 index = index + 1
@@ -337,7 +356,7 @@ class Binder {
             if index <= mark { index = mark + 1 }
         }
         var end = facts.bytes.len()
-        if index < facts.tokens.len() && kindAt(index) == 20 {
+        if index < facts.tokens.len() && kindAt(index) == lspTokenId(LspTokenKind.CloseBrace) {
             end = lspTokenEnd(tokenAt(index))
             index = index + 1
         } else {
@@ -349,7 +368,7 @@ class Binder {
 
     private method readFor(at: int): int {
         index = at + 1
-        if kindAt(index) == 1 {
+        if kindAt(index) == lspTokenId(LspTokenKind.Identifier) {
             let name = tokenAt(index)
             let next = kindAt(index + 1)
             if next == 59 || next == 27 {
@@ -360,32 +379,43 @@ class Binder {
         var depth = 0
         while index < facts.tokens.len() {
             let kind = kindAt(index)
-            if kind == 19 && depth == 0 { return readBlock(index) }
-            if kind == 17 || kind == 19 { depth = depth + 1 }
-            if kind == 18 || kind == 20 {
+            if kind == lspTokenId(LspTokenKind.OpenBrace) && depth == 0 { return readBlock(index) }
+            if kind == lspTokenId(LspTokenKind.OpenParen) || kind == lspTokenId(LspTokenKind.OpenBrace) { depth = depth + 1 }
+            if kind == lspTokenId(LspTokenKind.CloseParen) || kind == lspTokenId(LspTokenKind.CloseBrace) {
                 if depth == 0 { break }
                 depth = depth - 1
             }
-            if kind == 1 { readIdent(index) }
+            if kind == lspTokenId(LspTokenKind.Identifier) { readIdent(index) }
             index = index + 1
         }
         return index
     }
 
+    private method optionFactory(name: string): bool {
+        if name != "Some" && name != "None" { return false }
+        var i = 0
+        while i < facts.imports.len() {
+            let path = facts.imports[i].path
+            if path == "moilang.library.core." + name || path == "moilang.library.core" { return true }
+            i = i + 1
+        }
+        return false
+    }
+
     // Match a balanced type list only when it ends in a call.
     private method callParen(at: int): int {
-        if kindAt(at) == 17 { return at }
-        if kindAt(at) != 30 || kindAt(at + 1) != 1 { return -1 }
+        if kindAt(at) == lspTokenId(LspTokenKind.OpenParen) { return at }
+        if kindAt(at) != lspTokenId(LspTokenKind.Less) || kindAt(at + 1) != lspTokenId(LspTokenKind.Identifier) { return -1 }
         var cursor = at
         var depth = 0
         while cursor < facts.tokens.len() {
             let kind = kindAt(cursor)
-            if kind == 30 { depth = depth + 1 }
-            else if kind == 31 { depth = depth - 1 }
-            else if kind == 46 { depth = depth - 2 }
-            else if kind != 1 && kind != 25 && kind != 21 && kind != 22 && kind != 39 { return -1 }
+            if kind == lspTokenId(LspTokenKind.Less) { depth = depth + 1 }
+            else if kind == lspTokenId(LspTokenKind.Greater) { depth = depth - 1 }
+            else if kind == lspTokenId(LspTokenKind.ShiftRight) { depth = depth - 2 }
+            else if kind != lspTokenId(LspTokenKind.Identifier) && kind != lspTokenId(LspTokenKind.Comma) && kind != lspTokenId(LspTokenKind.OpenBracket) && kind != lspTokenId(LspTokenKind.CloseBracket) && kind != lspTokenId(LspTokenKind.Ampersand) && lspTokenText(facts, tokenAt(cursor)) != "?" { return -1 }
             cursor = cursor + 1
-            if depth == 0 && kindAt(cursor) == 17 { return cursor }
+            if depth == 0 && kindAt(cursor) == lspTokenId(LspTokenKind.OpenParen) { return cursor }
             if depth <= 0 { return -1 }
         }
         return -1
@@ -407,10 +437,10 @@ class Binder {
         use.length = token.length
         use.scope = currentScope()
         use.owner = currentOwner()
-        if index > 0 && kindAt(index - 1) == 26 {
+        if index > 0 && kindAt(index - 1) == lspTokenId(LspTokenKind.Dot) {
             use.useKind = 4
             if paren >= 0 { recordCall(name, paren) }
-            if index > 1 && kindAt(index - 2) == 1 {
+            if index > 1 && kindAt(index - 2) == lspTokenId(LspTokenKind.Identifier) {
                 use.receiver = lspTokenText(facts, tokenAt(index - 2))
             }
         } else if paren >= 0 {
@@ -431,19 +461,19 @@ class Binder {
         var start = -1
         var end = 0
         while index < facts.tokens.len() {
-            if kindAt(index) != 1 { break }
+            if kindAt(index) != lspTokenId(LspTokenKind.Identifier) { break }
             if start < 0 { start = tokenAt(index).start }
             if path != "" { path = path + "." }
             path = path + lspTokenText(facts, tokenAt(index))
             end = lspTokenEnd(tokenAt(index))
             index = index + 1
-            if kindAt(index) == 26 {
+            if kindAt(index) == lspTokenId(LspTokenKind.Dot) {
                 index = index + 1
             } else {
                 break
             }
         }
-        if kindAt(index) == 24 { index = index + 1 }
+        if kindAt(index) == lspTokenId(LspTokenKind.Semicolon) { index = index + 1 }
         if isPackage {
             facts.packageName = path
             facts.packageEnd = end
@@ -457,7 +487,7 @@ class Binder {
         return index
     }
 
-    private method resolveUses(): unit {
+    private method resolveUses(): void {
         var index = 0
         while index < facts.uses.len() {
             resolveUse(facts.uses[index])
@@ -465,7 +495,7 @@ class Binder {
         }
     }
 
-    private method resolveUse(use: IdentUse): unit {
+    private method resolveUse(use: IdentUse): void {
         if use.useKind == 4 && use.receiver != "" {
             let owner = typeOfName(use.receiver, use.scope, use.start)
             let member = findMember(owner, use.name)
@@ -543,7 +573,7 @@ class Binder {
         return found
     }
 
-    private method recordCall(name: string, paren: int): unit {
+    private method recordCall(name: string, paren: int): void {
         var depth = 0
         var cursor = paren
         var close = -1
@@ -552,16 +582,16 @@ class Binder {
         var pending = true
         while cursor < facts.tokens.len() {
             let kind = kindAt(cursor)
-            if (kind == 18 || kind == 20 || kind == 24) && depth == 1 {
+            if (kind == lspTokenId(LspTokenKind.CloseParen) || kind == lspTokenId(LspTokenKind.CloseBrace) || kind == lspTokenId(LspTokenKind.Semicolon)) && depth == 1 {
                 close = tokenAt(cursor).start
                 break
             }
-            if depth == 1 && kind == 30 {
+            if depth == 1 && kind == lspTokenId(LspTokenKind.Less) {
                 let nested = callParen(cursor)
                 if nested >= 0 { cursor = nested; continue }
             }
-            if depth == 1 && kind != 100 && kind != 101 {
-                if kind == 25 {
+            if depth == 1 && kind != lspTokenId(LspTokenKind.LineComment) && kind != lspTokenId(LspTokenKind.BlockComment) {
+                if kind == lspTokenId(LspTokenKind.Comma) {
                     commas.push(tokenAt(cursor).start)
                     pending = true
                 } else if pending {
@@ -569,8 +599,8 @@ class Binder {
                     pending = false
                 }
             }
-            if kind == 17 || kind == 19 || kind == 21 { depth = depth + 1 }
-            else if kind == 18 || kind == 20 || kind == 22 { depth = depth - 1 }
+            if kind == lspTokenId(LspTokenKind.OpenParen) || kind == lspTokenId(LspTokenKind.OpenBrace) || kind == lspTokenId(LspTokenKind.OpenBracket) { depth = depth + 1 }
+            else if kind == lspTokenId(LspTokenKind.CloseParen) || kind == lspTokenId(LspTokenKind.CloseBrace) || kind == lspTokenId(LspTokenKind.CloseBracket) { depth = depth - 1 }
             cursor = cursor + 1
         }
         if close < 0 { close = facts.bytes.len() }
@@ -600,7 +630,7 @@ class Binder {
         return facts.symbols[facts.symbols.len() - 1]
     }
 
-    private method lspAddLocal(kind: int, name: string, token: Token, scope: int, typeName: string): unit {
+    private method lspAddLocal(kind: int, name: string, token: Token, scope: int, typeName: string): void {
         let local = Local()
         local.kind = kind
         local.name = name
@@ -625,7 +655,7 @@ class Binder {
         return id
     }
 
-    private method closeScope(id: int, end: int): unit {
+    private method closeScope(id: int, end: int): void {
         if id >= 0 && id < facts.scopes.len() {
             facts.scopes[id].end = end
         }
@@ -642,7 +672,7 @@ class Binder {
         return owners[owners.len() - 1]
     }
 
-    private method markTypeColon(at: int): unit {
+    private method markTypeColon(at: int): void {
         let colon = tokenAt(at)
         colon.typeColon = true
     }
@@ -658,7 +688,7 @@ class Binder {
     }
 
     private method wordAt(at: int): string {
-        if kindAt(at) != 1 && kindAt(at) != 60 { return "" }
+        if kindAt(at) != lspTokenId(LspTokenKind.Identifier) && kindAt(at) != lspTokenId(LspTokenKind.Method) { return "" }
         return lspTokenText(facts, tokenAt(at))
     }
 
@@ -666,18 +696,18 @@ class Binder {
         var cursor = at
         while cursor < facts.tokens.len() {
             let kind = kindAt(cursor)
-            if kind == 10 || kind == 61 || kind == 64 || kind == 54 || kind == 56 || kind == 76 || kind == 77 {
+            if kind == lspTokenId(LspTokenKind.Public) || kind == lspTokenId(LspTokenKind.Private) || kind == lspTokenId(LspTokenKind.Static) || kind == lspTokenId(LspTokenKind.Pulsar) || kind == lspTokenId(LspTokenKind.Override) || kind == lspTokenId(LspTokenKind.Protected) {
                 cursor = cursor + 1
-            } else if kind == 1 {
+            } else if kind == lspTokenId(LspTokenKind.Identifier) {
                 let word = lspTokenText(facts, tokenAt(cursor))
-                if (word == "override" && kindAt(cursor + 1) == 60) || word == "abstract" || word == "data" || word == "final" || word == "open" || word == "internal" || word == "unsafe" || word == "sealed" {
+                if (word == "override" && kindAt(cursor + 1) == lspTokenId(LspTokenKind.Method)) || word == "abstract" || word == "data" || word == "final" || word == "open" || word == "internal" || word == "unsafe" || word == "sealed" {
                     cursor = cursor + 1
                 } else {
                     break
                 }
-            } else if kind == 70 {
+            } else if kind == lspTokenId(LspTokenKind.Annotation) {
                 cursor = skipAnnotation(cursor)
-            } else if kind == 100 || kind == 101 {
+            } else if kind == lspTokenId(LspTokenKind.LineComment) || kind == lspTokenId(LspTokenKind.BlockComment) {
                 cursor = cursor + 1
             } else {
                 break
@@ -687,22 +717,22 @@ class Binder {
     }
 
     private method skipAnnotation(at: int): int {
-        if kindAt(at) != 70 { return at + 1 }
+        if kindAt(at) != lspTokenId(LspTokenKind.Annotation) { return at + 1 }
         var cursor = at + 1
-        if kindAt(cursor) == 1 { cursor = cursor + 1 }
-        if kindAt(cursor) == 17 { return skipBalanced(cursor) }
+        if kindAt(cursor) == lspTokenId(LspTokenKind.Identifier) { cursor = cursor + 1 }
+        if kindAt(cursor) == lspTokenId(LspTokenKind.OpenParen) { return skipBalanced(cursor) }
         return cursor
     }
 
     private method skipAngles(at: int): int {
-        if kindAt(at) != 30 { return at }
+        if kindAt(at) != lspTokenId(LspTokenKind.Less) { return at }
         var depth = 0
         var cursor = at
         while cursor < facts.tokens.len() {
             let kind = kindAt(cursor)
-            if kind == 30 { depth = depth + 1 }
-            if kind == 31 || kind == 33 || kind == 46 {
-                if kind == 46 { depth = depth - 1 }
+            if kind == lspTokenId(LspTokenKind.Less) { depth = depth + 1 }
+            if kind == lspTokenId(LspTokenKind.Greater) || kind == lspTokenId(LspTokenKind.GreaterEqual) || kind == lspTokenId(LspTokenKind.ShiftRight) {
+                if kind == lspTokenId(LspTokenKind.ShiftRight) { depth = depth - 1 }
                 depth = depth - 1
                 if depth <= 0 { return cursor + 1 }
             }
@@ -713,17 +743,27 @@ class Binder {
 
     private method skipType(at: int): int {
         var cursor = at
+        // A callback is a single parameter, even when it accepts several
+        // arguments. Its closing parenthesis does not end the outer routine.
+        while cursor < facts.tokens.len() && lspTokenText(facts, tokenAt(cursor)) == "func" {
+            cursor = cursor + 1
+            if lspTokenText(facts, tokenAt(cursor)) != "(" { return cursor }
+            cursor = skipBalanced(cursor)
+            if lspTokenText(facts, tokenAt(cursor)) != "->" { return cursor }
+            cursor = cursor + 1
+        }
         var angle = 0
         var guard = 0
+        let base = cursor
         while cursor < facts.tokens.len() && guard < 10000 {
             guard = guard + 1
             let kind = kindAt(cursor)
-            if cursor > at && angle == 0 && kind == 1 && kindAt(cursor - 1) != 26 { break }
-            let typeToken = kind == 1 || kind == 26 || kind == 21 || kind == 22 || kind == 63 || kind == 30 || kind == 31
+            if cursor > base && angle == 0 && kind == lspTokenId(LspTokenKind.Identifier) && kindAt(cursor - 1) != lspTokenId(LspTokenKind.Dot) { break }
+            let typeToken = kind == lspTokenId(LspTokenKind.Identifier) || kind == lspTokenId(LspTokenKind.Dot) || kind == lspTokenId(LspTokenKind.OpenBracket) || kind == lspTokenId(LspTokenKind.CloseBracket) || kind == lspTokenId(LspTokenKind.Optional) || kind == lspTokenId(LspTokenKind.Less) || kind == lspTokenId(LspTokenKind.Greater)
             if typeToken == false && angle == 0 {
                 return cursor
             }
-            if kind == 1 {
+            if kind == lspTokenId(LspTokenKind.Identifier) {
                 let token = tokenAt(cursor)
                 let use = IdentUse()
                 use.name = lspTokenText(facts, token)
@@ -734,13 +774,13 @@ class Binder {
                 use.owner = currentOwner()
                 facts.uses.push(use)
                 cursor = cursor + 1
-            } else if kind == 21 || kind == 17 {
+            } else if kind == lspTokenId(LspTokenKind.OpenBracket) || kind == lspTokenId(LspTokenKind.OpenParen) {
                 cursor = skipBalanced(cursor)
-            } else if kind == 30 {
+            } else if kind == lspTokenId(LspTokenKind.Less) {
                 angle = angle + 1
                 cursor = cursor + 1
-            } else if kind == 31 || kind == 46 {
-                if kind == 46 && angle > 0 { angle = angle - 1 }
+            } else if kind == lspTokenId(LspTokenKind.Greater) || kind == lspTokenId(LspTokenKind.ShiftRight) {
+                if kind == lspTokenId(LspTokenKind.ShiftRight) && angle > 0 { angle = angle - 1 }
                 if angle > 0 { angle = angle - 1 }
                 cursor = cursor + 1
             } else {
@@ -775,13 +815,13 @@ class Binder {
         var depth = 0
         while cursor < facts.tokens.len() {
             let kind = kindAt(cursor)
-            if kind == 19 && depth == 0 { return cursor }
-            if kind == 17 || kind == 19 || kind == 21 { depth = depth + 1 }
-            if kind == 18 || kind == 20 || kind == 22 {
+            if kind == lspTokenId(LspTokenKind.OpenBrace) && depth == 0 { return cursor }
+            if kind == lspTokenId(LspTokenKind.OpenParen) || kind == lspTokenId(LspTokenKind.OpenBrace) || kind == lspTokenId(LspTokenKind.OpenBracket) { depth = depth + 1 }
+            if kind == lspTokenId(LspTokenKind.CloseParen) || kind == lspTokenId(LspTokenKind.CloseBrace) || kind == lspTokenId(LspTokenKind.CloseBracket) {
                 if depth == 0 { return cursor }
                 depth = depth - 1
             }
-            if kind == 24 && depth == 0 { return cursor }
+            if kind == lspTokenId(LspTokenKind.Semicolon) && depth == 0 { return cursor }
             cursor = cursor + 1
         }
         return cursor
@@ -797,13 +837,13 @@ class Binder {
             if depth == 0 && cursor > at && tokenAt(cursor).line > tokenAt(cursor - 1).line {
                 return cursor
             }
-            if kind == 17 || kind == 19 || kind == 21 { depth = depth + 1 }
-            else if kind == 18 || kind == 20 || kind == 22 {
+            if kind == lspTokenId(LspTokenKind.OpenParen) || kind == lspTokenId(LspTokenKind.OpenBrace) || kind == lspTokenId(LspTokenKind.OpenBracket) { depth = depth + 1 }
+            else if kind == lspTokenId(LspTokenKind.CloseParen) || kind == lspTokenId(LspTokenKind.CloseBrace) || kind == lspTokenId(LspTokenKind.CloseBracket) {
                 if depth == 0 { return cursor }
                 depth = depth - 1
-            } else if kind == 24 && depth == 0 {
+            } else if kind == lspTokenId(LspTokenKind.Semicolon) && depth == 0 {
                 return cursor
-            } else if kind == 1 {
+            } else if kind == lspTokenId(LspTokenKind.Identifier) {
                 readIdent(cursor)
             }
             cursor = cursor + 1
@@ -816,11 +856,11 @@ class Binder {
         var depth = 0
         while cursor < facts.tokens.len() {
             let kind = kindAt(cursor)
-            if kind == 17 || kind == 19 { depth = depth + 1 }
-            else if kind == 18 || kind == 20 {
+            if kind == lspTokenId(LspTokenKind.OpenParen) || kind == lspTokenId(LspTokenKind.OpenBrace) { depth = depth + 1 }
+            else if kind == lspTokenId(LspTokenKind.CloseParen) || kind == lspTokenId(LspTokenKind.CloseBrace) {
                 if depth == 0 { return cursor }
                 depth = depth - 1
-            } else if (kind == 25 || kind == 24) && depth == 0 {
+            } else if (kind == lspTokenId(LspTokenKind.Comma) || kind == lspTokenId(LspTokenKind.Semicolon)) && depth == 0 {
                 return cursor
             }
             cursor = cursor + 1
@@ -833,8 +873,8 @@ class Binder {
         var cursor = at
         while cursor < facts.tokens.len() {
             let kind = kindAt(cursor)
-            if kind == 19 { depth = depth + 1 }
-            if kind == 20 {
+            if kind == lspTokenId(LspTokenKind.OpenBrace) { depth = depth + 1 }
+            if kind == lspTokenId(LspTokenKind.CloseBrace) {
                 depth = depth - 1
                 if depth == 0 { return lspTokenEnd(tokenAt(cursor)) }
             }
@@ -848,11 +888,11 @@ class Binder {
         var depth = 0
         while cursor < facts.tokens.len() {
             let kind = kindAt(cursor)
-            if kind == 19 { depth = depth + 1 }
-            else if kind == 20 {
+            if kind == lspTokenId(LspTokenKind.OpenBrace) { depth = depth + 1 }
+            else if kind == lspTokenId(LspTokenKind.CloseBrace) {
                 if depth == 0 { return cursor + 1 }
                 depth = depth - 1
-            } else if depth == 0 && (kind == 24 || kind == 9 || kind == 60 || kind == 8 || kind == 50 || kind == 51 || kind == 52 || kind == 65 || kind == 6 || kind == 7) {
+            } else if depth == 0 && (kind == lspTokenId(LspTokenKind.Semicolon) || kind == lspTokenId(LspTokenKind.Function) || kind == lspTokenId(LspTokenKind.Method) || kind == lspTokenId(LspTokenKind.Struct) || kind == lspTokenId(LspTokenKind.Class) || kind == lspTokenId(LspTokenKind.Enum) || kind == lspTokenId(LspTokenKind.Trait) || kind == lspTokenId(LspTokenKind.Interface) || kind == lspTokenId(LspTokenKind.Package) || kind == lspTokenId(LspTokenKind.Import)) {
                 return cursor
             }
             cursor = cursor + 1
@@ -861,7 +901,7 @@ class Binder {
     }
 
     private method readParamType(at: int): string {
-        if kindAt(at) != 23 || kindAt(at + 1) != 1 { return "" }
+        if kindAt(at) != lspTokenId(LspTokenKind.Colon) || kindAt(at + 1) != lspTokenId(LspTokenKind.Identifier) { return "" }
         return lspTokenText(facts, tokenAt(at + 1))
     }
 
@@ -884,12 +924,12 @@ class Binder {
         var boundary = start
         while found >= 0 {
             let kind = kindAt(found)
-            if kind != 10 && kind != 61 && kind != 64 && kind != 54 && kind != 56 && kind != 76 && kind != 77 { break }
+            if kind != lspTokenId(LspTokenKind.Public) && kind != lspTokenId(LspTokenKind.Private) && kind != lspTokenId(LspTokenKind.Static) && kind != lspTokenId(LspTokenKind.Pulsar) && kind != lspTokenId(LspTokenKind.Override) && kind != lspTokenId(LspTokenKind.Protected) { break }
             boundary = facts.tokens[found].start
             found = found - 1
         }
         var end = -1
-        while found >= 0 && (kindAt(found) == 100 || kindAt(found) == 101) {
+        while found >= 0 && (kindAt(found) == lspTokenId(LspTokenKind.LineComment) || kindAt(found) == lspTokenId(LspTokenKind.BlockComment)) {
             let comment = tokenAt(found)
             if lspLine(facts, boundary) > lspLine(facts, comment.end()) + 1 { break }
             let raw = lspTokenText(facts, comment)
@@ -903,11 +943,11 @@ class Binder {
     }
 
     private method symbolKindForType(kind: int): int {
-        if kind == 8 { return 2 }
-        if kind == 50 { return 5 }
-        if kind == 51 { return 7 }
-        if kind == 52 { return 6 }
-        if kind == 65 { return 8 }
+        if kind == lspTokenId(LspTokenKind.Struct) { return 2 }
+        if kind == lspTokenId(LspTokenKind.Class) { return 5 }
+        if kind == lspTokenId(LspTokenKind.Enum) { return 7 }
+        if kind == lspTokenId(LspTokenKind.Trait) { return 6 }
+        if kind == lspTokenId(LspTokenKind.Interface) { return 8 }
         return 5
     }
 }

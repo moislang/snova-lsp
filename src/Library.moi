@@ -3,18 +3,18 @@ package mois.lsp
 // Library declarations are immutable and separate from editable documents.
 // They have no file URI on machines without the toolchain sources.
 class Library {
-    public static method load(modules: Document[]): unit {
+    public static method load(modules: Document[]): void {
         if modules.len() > 0 { return }
         lspLibraryIndex(modules)
         // These intrinsic namespaces have no .moi declaration files.
         Library.register(modules, "moilang.library.reflection.Reflection", "moilang.library.reflection.Reflection", "5Reflection ", "/// Compiler-resolved reflection over public declarations.\nclass Reflection {\n/// Returns the canonical name of the specialized type.\npublic static method typeOf<T>(): string {}\n/// Lists public field names in declaration order. Use comptime for to generate direct field reads.\npublic static method fieldsOf<T>(): string[] {}\n/// Lists public methods excluding constructors.\npublic static method methodsOf<T>(): string[] {}\n/// Lists annotation names without their arguments.\npublic static method annotationsOf<T>(): string[] {}\n/// Tests whether T implements the given contract.\npublic static method implements<T, U>(): bool {}\n/// Returns the payload width in bytes, excluding tags and referenced storage.\npublic static method sizeOf<T>(): int {}\n/// Tests a public field name. Runtime names require @Reflect.\npublic static method hasField<T>(name: string): bool {}\n/// Reads a public scalar on an @Reflect type or returns fallback on a missing or incompatible field.\npublic static method get<T, U>(value: T, name: string, fallback: U): U {}\n}", "")
-        Library.register(modules, "moilang.library.io.Console", "moilang.library.io.Console", "5Console ", "/// Reads standard input and writes standard output.\nclass Console {\n/// Reads one line from standard input. Removes LF or CRLF and preserves spaces.\n/// @return The line, or an empty string for a blank line or end of input.\n/// @example let name = Console.readln()\npublic static method readln(): string {}\n/// Writes text without a trailing newline.\n/// @param text Text to write.\npublic static method print(text: string): unit {}\n/// Writes text followed by a newline.\n/// @param text Text to write.\npublic static method println(text: string): unit {}\n/// Writes text followed by a newline. Alias of println.\n/// @param text Text to write.\npublic static method printline(text: string): unit {}\n}", "")
+        Library.register(modules, "moilang.library.io.Console", "moilang.library.io.Console", "5Console ", "/// Reads standard input and writes standard output.\nclass Console {\n/// Reads one line from standard input. Removes LF or CRLF and preserves spaces.\n/// @return The line, or an empty string for a blank line or end of input.\n/// @example let name = Console.readln()\npublic static method readln(): string {}\n/// Writes text without a trailing newline.\n/// @param text Text to write.\npublic static method print(text: string): void {}\n/// Writes text followed by a newline.\n/// @param text Text to write.\npublic static method println(text: string): void {}\n/// Writes text followed by a newline. Alias of println.\n/// @param text Text to write.\npublic static method printline(text: string): void {}\n}", "")
         Library.register(modules, "moilang.library.runtime.Runtime", "moilang.library.runtime.Runtime", "5Runtime ", "/// Provides process, environment and file access.\nclass Runtime {\n/// Returns the number of command-line arguments.\npublic static method argumentCount(): int {}\n/// Reads a command-line argument.\n/// @param index Argument index or name.\npublic static method argument(index: int): string {}\n/// Reads an environment variable by name.\npublic static method environment(name: string): string {}\n/// Reads a file as text.\npublic static method readText(path: string): string {}\n/// Writes text to a file and reports success.\npublic static method writeText(path: string, text: string): bool {}\n/// Checks whether a file exists.\npublic static method fileExists(path: string): bool {}\n}", "")
     }
 
     // Each compact entry is a one-digit Symbol kind followed by a name.
     // Parse member signatures lazily, only for the requested receiver.
-    public static method register(modules: Document[], pkg: string, path: string, exports: string, headers: string, dependencies: string): unit {
+    public static method register(modules: Document[], pkg: string, path: string, exports: string, headers: string, dependencies: string): void {
         let entry = Document()
         entry.path = path
         entry.dependencies = dependencies
@@ -39,7 +39,7 @@ class Library {
         return path == "builtin" || lspStarts(path, "builtin.") || path == "mois.compiler" || lspStarts(path, "mois.compiler.")
     }
 
-    public static method loadMembers(entry: Document): unit {
+    public static method loadMembers(entry: Document): void {
         if entry.facts.bytes.len() == 0 {
             let pkg = entry.facts.packageName
             let parsed = analyzeText(entry.facts.source)
@@ -48,7 +48,7 @@ class Library {
             if entry.path == "moilang.library.collections.array.Array" || entry.path == "moilang.library.collections.array.IntArray" || entry.path == "moilang.library.collections.set.Set" || entry.path == "moilang.library.collections.map.Map" || entry.path == "moilang.library.collections.queue.Queue" || entry.path == "moilang.library.collections.stack.Stack" || entry.path == "moilang.library.collections.heap.MinHeap" || entry.path == "moilang.library.collections.tree.Tree" {
                 let extension = Symbol()
                 extension.flowExtension = true
-                extension.kind = 4
+                extension.kind = lspSymbolId(LspSymbolKind.Method)
                 extension.name = "flow"
                 extension.owner = 0
                 extension.typeName = "Flow<T>"
@@ -67,6 +67,13 @@ class Library {
         var i = 0
         if entry.facts.packageName == "moilang.library.reflection" && lspContains(facts.source, "::") { return true }
         if entry.path == "moilang.library.flow.Flow" && lspContains(facts.source, ".flow(") { return true }
+        if entry.path == "moilang.library.core.Option" {
+            var token = 0
+            while token < facts.tokens.len() {
+                if facts.tokens[token].kind == lspTokenId(LspTokenKind.Optional) { return true }
+                token = token + 1
+            }
+        }
         while i < entry.facts.symbols.len() {
             let symbol = lspSymbolAt(entry.facts.symbols, i)
             if symbol.owner < 0 {
@@ -81,45 +88,69 @@ class Library {
         return false
     }
 
+    private static method optionFactory(path: string): bool {
+        return path == "moilang.library.core.Some" || path == "moilang.library.core.None"
+    }
+
     public static method available(facts: FileFacts, entry: Document): bool {
         if facts.packageName == entry.facts.packageName { return true }
         var i = 0
         while i < facts.imports.len() {
             let path = facts.imports[i].path
             if path == entry.path || path == entry.facts.packageName { return true }
+            if entry.path == "moilang.library.core.Option" && Library.optionFactory(path) { return true }
             i = i + 1
         }
         return false
     }
 
-    public static method suggest(modules: Document[], facts: FileFacts, prefix: string, items: CompletionItem[]): unit {
+    // Offer the real generic factories and their imports before the broad
+    // completion limit. A local declaration with the same name wins.
+    public static method suggestOptions(modules: Document[], facts: FileFacts, request: Completion, items: CompletionItem[]): void {
+        let target = Completion.normalizeType(request.expected)
+        if lspStarts(target, "Option<") == false || lspEnds(target, ">") == false { return }
+        let query = Query()
+        var i = 0
+        while i < modules.len() {
+            let entry = lspDocumentAt(modules, i)
+            i = i + 1
+            if Library.optionFactory(entry.path) {
+                Library.suggestEntry(entry, facts, query, textBytes(lspLower(request.prefix)), items, true)
+            }
+        }
+    }
+
+    public static method suggest(modules: Document[], facts: FileFacts, prefix: string, items: CompletionItem[]): void {
         let query = Query()
         var i = 0
         let needle = textBytes(lspLower(prefix))
         while i < modules.len() && items.len() < 200 {
-            let entry = lspDocumentAt(modules, i)
-            let available = Library.available(facts, entry)
-            var j = 0
-            while j < entry.facts.symbols.len() && items.len() < 200 {
-                let symbol = lspSymbolAt(entry.facts.symbols, j)
-                j = j + 1
-                if symbol.owner >= 0 { continue }
-                // Keep broad requests useful even in packages with hundreds of functions.
-                if needle.len() == 0 && symbol.kind == 1 && available == false { continue }
-                let score = Query.matchName(symbol.name, needle)
-                if score == 0 || (score == 2 && needle.len() < 2 && available == false) { continue }
-                if query.hasItem(items, symbol.name) || query.findTop(facts, symbol.name) >= 0 { continue }
-                if entry.facts.bytes.len() == 0 && needle.len() > 0 {
-                    Library.loadMembers(entry)
-                    j = 0
-                    continue
-                }
-                let item = query.itemFor(symbol, score)
-                item.detail = entry.path
-                if available == false { item.importPath = entry.path }
-                items.push(item)
-            }
+            Library.suggestEntry(modules[i], facts, query, needle, items, false)
             i = i + 1
+        }
+    }
+
+    private static method suggestEntry(entry: Document, facts: FileFacts, query: Query, needle: int[], items: CompletionItem[], contextual: bool): void {
+        let available = Library.available(facts, entry)
+        var j = 0
+        while j < entry.facts.symbols.len() && (contextual || items.len() < 200) {
+            let symbol = lspSymbolAt(entry.facts.symbols, j)
+            j = j + 1
+            if symbol.owner >= 0 { continue }
+            // Keep broad requests useful even in packages with hundreds of functions.
+            if contextual == false && needle.len() == 0 && symbol.kind == lspSymbolId(LspSymbolKind.Function) && available == false { continue }
+            let score = Query.matchName(symbol.name, needle)
+            if score == 0 || (score == 2 && needle.len() < 2 && available == false) { continue }
+            if query.hasItem(items, symbol.name) || query.findTop(facts, symbol.name) >= 0 { continue }
+            if entry.facts.bytes.len() == 0 && (needle.len() > 0 || Library.optionFactory(entry.path)) {
+                Library.loadMembers(entry)
+                j = 0
+                continue
+            }
+            let item = query.itemFor(symbol, score)
+            if Library.optionFactory(entry.path) == false { item.detail = entry.path }
+            if available == false { item.importPath = entry.path }
+            items.push(item)
         }
     }
 
@@ -170,12 +201,12 @@ func lspTypeHeaders(origin: FileFacts, other: FileFacts, documents: Document[], 
     var i = 0
     while i < other.symbols.len() {
         let symbol = lspSymbolAt(other.symbols, i)
-        if symbol.owner < 0 && symbol.isPrivate == false && (symbol.kind == 1 || symbol.kind == 5 || symbol.kind == 2 || symbol.kind == 6 || symbol.kind == 8) {
+        if symbol.owner < 0 && symbol.isPrivate == false && (symbol.kind == lspSymbolId(LspSymbolKind.Function) || symbol.kind == lspSymbolId(LspSymbolKind.Class) || symbol.kind == lspSymbolId(LspSymbolKind.Struct) || symbol.kind == lspSymbolId(LspSymbolKind.Trait) || symbol.kind == lspSymbolId(LspSymbolKind.Interface)) {
             var j = 0
             while j < origin.uses.len() {
                 if origin.uses[j].name == symbol.name && origin.uses[j].targetKind == 0 {
-                    if symbol.kind != 1 && DeepCompletion.preferred(origin, symbol.name, documents, []) != docIndex { break }
-                    if symbol.kind == 1 {
+                    if symbol.kind != lspSymbolId(LspSymbolKind.Function) && DeepCompletion.preferred(origin, symbol.name, documents, []) != docIndex { break }
+                    if symbol.kind == lspSymbolId(LspSymbolKind.Function) {
                         if origin.packageName != other.packageName { break }
                         text = text + "\n" + symbol.detail + " {}\n"
                         break
@@ -185,13 +216,13 @@ func lspTypeHeaders(origin: FileFacts, other: FileFacts, documents: Document[], 
                     while k < other.symbols.len() {
                         if other.symbols[k].owner != i { k = k + 1; continue }
                         let member = lspSymbolAt(other.symbols, k)
-                        if member.isPrivate == false && member.kind == 4 {
+                        if member.isPrivate == false && member.kind == lspSymbolId(LspSymbolKind.Method) {
                             var modifier = "public "
                             if member.isStatic { modifier = "public static " }
-                            if symbol.kind == 6 || symbol.kind == 8 { text = text + member.detail + "\n" }
+                            if symbol.kind == lspSymbolId(LspSymbolKind.Trait) || symbol.kind == lspSymbolId(LspSymbolKind.Interface) { text = text + member.detail + "\n" }
                             else { text = text + modifier + member.detail + " {}\n" }
                         }
-                        if member.isPrivate == false && member.kind == 3 && member.typeName != "" {
+                        if member.isPrivate == false && member.kind == lspSymbolId(LspSymbolKind.Field) && member.typeName != "" {
                             var fieldType = Completion.resultType(member.detail)
                             if fieldType == "" { fieldType = member.typeName }
                             text = text + "public var " + member.name + ": " + fieldType + "\n"

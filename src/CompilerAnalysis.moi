@@ -6,13 +6,13 @@ import mois.compiler.analysis.result
 // Join compiler and editor records by source span. The local binder also
 // retains members and incomplete constructs omitted by the frontend.
 class CompilerAnalysis {
-    public static method apply(facts: FileFacts, uri: string, headers: string): unit {
+    public static method apply(facts: FileFacts, uri: string, headers: string): void {
         facts.analysisHeaders = headers
         facts.analysisUri = uri
         let api = AnalysisApi()
         let result = AnalysisResult()
         if headers == "" { api.analyzeAtPath(facts.bytes, uri, result) }
-        else { api.analyzeAtPath(textBytes(facts.source + headers), uri, result) }
+        else { lspAnalyzeHeaders(facts, textBytes(facts.source + headers), result) }
         // A parse error inside appended declarations may actually be an
         // unfinished construct in the buffer. Ask the parser at the real EOF.
         if headers != "" && CompilerAnalysis.syntaxBeyond(result, facts.bytes.len()) {
@@ -40,7 +40,7 @@ class CompilerAnalysis {
     private static method modelOnly(facts: FileFacts, uri: string): bool {
         var i = 0
         while i < facts.tokens.len() {
-            if facts.tokens[i].kind == 9 || facts.tokens[i].kind == 60 { return false }
+            if facts.tokens[i].kind == lspTokenId(LspTokenKind.Function) || facts.tokens[i].kind == lspTokenId(LspTokenKind.Method) { return false }
             i = i + 1
         }
         let api = AnalysisApi()
@@ -49,7 +49,7 @@ class CompilerAnalysis {
         return probe.diagnosticCodes.len() == 0
     }
 
-    private static method collect(facts: FileFacts, result: AnalysisResult, uri: string): unit {
+    private static method collect(facts: FileFacts, result: AnalysisResult, uri: string): void {
         var targets: int[] = []
         var i = 0
         while i < result.symbolStarts.len() {
@@ -90,6 +90,7 @@ class CompilerAnalysis {
             diagnostics.push(item)
             i = i + 1
         }
+        DiagnosticRanges.keepReserved(facts, diagnostics)
         facts.diagnostics = diagnostics
         if diagnostics.len() > 0 { CompilerAnalysis.recoverSelector(facts) }
     }
@@ -97,25 +98,25 @@ class CompilerAnalysis {
     // A trailing dot can make the parser consume the next statement as a
     // member. Retry once with that dot blanked, preserving all byte offsets.
     // Only reuse local types. Keep unrelated diagnostics from the real source.
-    private static method recoverSelector(facts: FileFacts): unit {
+    private static method recoverSelector(facts: FileFacts): void {
         var i = facts.tokens.len() - 1
         while i > 0 {
             let dot = lspTokenAt(facts.tokens, i)
-            if dot.kind == 26 && (i + 1 == facts.tokens.len() || facts.tokens[i + 1].line > dot.line ||
-                facts.tokens[i + 1].kind == 20 || facts.tokens[i + 1].kind == 18 || facts.tokens[i + 1].kind == 24) {
+            if dot.kind == lspTokenId(LspTokenKind.Dot) && (i + 1 == facts.tokens.len() || facts.tokens[i + 1].line > dot.line ||
+                facts.tokens[i + 1].kind == lspTokenId(LspTokenKind.CloseBrace) || facts.tokens[i + 1].kind == lspTokenId(LspTokenKind.CloseParen) || facts.tokens[i + 1].kind == lspTokenId(LspTokenKind.Semicolon)) {
                 let first = Receiver.first(facts, i)
-                if first >= 0 && (first == 0 || (facts.tokens[first - 1].kind != 7 && facts.tokens[first - 1].kind != 6)) {
+                if first >= 0 && (first == 0 || (facts.tokens[first - 1].kind != lspTokenId(LspTokenKind.Import) && facts.tokens[first - 1].kind != lspTokenId(LspTokenKind.Package))) {
                     let repaired = textBytes(facts.source + Receiver.closing(facts) + facts.analysisHeaders)
                     repaired[dot.start] = 32
                     let api = AnalysisApi()
                     let result = AnalysisResult()
-                    api.analyzeAtPath(repaired, facts.analysisUri, result)
+                    lspAnalyzeHeaders(facts, repaired, result)
                     CompilerAnalysis.bindTypes(facts, result.types)
                     // A plain inferred binding already gives the exact type
                     // of its entire RHS. Reuse it for the following request.
                     var bindingStart = -1
-                    if first >= 3 && facts.tokens[first - 1].kind == 27 &&
-                        (facts.tokens[first - 3].kind == 11 || facts.tokens[first - 3].kind == 12) {
+                    if first >= 3 && facts.tokens[first - 1].kind == lspTokenId(LspTokenKind.Assign) &&
+                        (facts.tokens[first - 3].kind == lspTokenId(LspTokenKind.Let) || facts.tokens[first - 3].kind == lspTokenId(LspTokenKind.Var)) {
                         bindingStart = facts.tokens[first - 3].start
                         let inferred = Receiver.localType(result.types, facts.tokens[first - 2].start)
                         if inferred != "" {
@@ -147,7 +148,7 @@ class CompilerAnalysis {
     }
 
     // Keep the base name for member lookup and the full instantiation for display.
-    private static method bindTypes(facts: FileFacts, types: AnalysisTypes): unit {
+    private static method bindTypes(facts: FileFacts, types: AnalysisTypes): void {
         var cursor = 0
         var i = 0
         while i < types.localStarts.len() && cursor < facts.locals.len() {
@@ -170,7 +171,7 @@ class CompilerAnalysis {
         }
     }
 
-    private static method bind(facts: FileFacts, names: AnalysisNames, targets: int[]): unit {
+    private static method bind(facts: FileFacts, names: AnalysisNames, targets: int[]): void {
         let globals = targets.len()
         var i = 0
         var cursor = 0

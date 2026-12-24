@@ -13,10 +13,10 @@ func lspSourceSpanAt(rows: SourceSpan[], index: int): SourceSpan { return rows[i
 
 func lspTokenEnd(token: Token): int { return token.start + token.length }
 func lspTokenText(facts: FileFacts, token: Token): string { return facts.tokenText(token) }
-func lspError(facts: FileFacts, start: int, end: int, message: string): unit {
+func lspError(facts: FileFacts, start: int, end: int, message: string): void {
     facts.error(start, end, message)
 }
-func lspAddToken(facts: FileFacts, kind: int, start: int, length: int, line: int): unit {
+func lspAddToken(facts: FileFacts, kind: int, start: int, length: int, line: int): void {
     facts.addToken(kind, start, length, line)
 }
 func lspOffset(facts: FileFacts, line: int, character: int): int {
